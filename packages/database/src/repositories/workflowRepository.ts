@@ -1,4 +1,5 @@
 import { PoolClient } from 'pg';
+import dispatcherPool from '../pool-dispatcher';
 import { withTenantContext } from '../transaction';
 
 export type WorkflowStatus = 'DISPATCH_PENDING' | 'RUNNING' | 'COMPLETED' | 'FAILED' | 'CANCELLED';
@@ -80,9 +81,19 @@ export async function findWorkflowRunByTaskId(
 ): Promise<WorkflowRun | null> {
   return withTenantContext(organizationId, async (client: PoolClient) => {
     const result = await client.query<WorkflowRun>(
-      'SELECT * FROM app.workflow_runs WHERE task_id = $1',
-      [taskId]
+      'SELECT * FROM app.workflow_runs WHERE task_id = $1 AND organization_id = $2',
+      [taskId, organizationId]
     );
     return result.rows[0] || null;
   });
+}
+
+export async function findWorkflowRunByTaskIdAdmin(
+  taskId: string
+): Promise<WorkflowRun | null> {
+  const result = await dispatcherPool.query<WorkflowRun>(
+    'SELECT * FROM app.workflow_runs WHERE task_id = $1',
+    [taskId]
+  );
+  return result.rows[0] || null;
 }

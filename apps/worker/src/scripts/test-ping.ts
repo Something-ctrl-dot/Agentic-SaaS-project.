@@ -41,18 +41,23 @@
  */
 
 import { Client, Connection } from '@temporalio/client';
+import { Pool } from 'pg';
 import {
   createTask,
   findTaskById,
   transitionTaskStatus,
   pool,
 } from '@agentic/database';
+
+const superuserPool = new Pool({
+  connectionString: process.env.DATABASE_URL_SUPERUSER,
+});
 import type { PingTestMode } from '../activities/taskActivities';
 
 const TEMPORAL_ADDRESS = process.env.TEMPORAL_ADDRESS || 'localhost:7233';
 
 async function createFixture(): Promise<{ userId: string; orgId: string }> {
-  const client = await pool.connect();
+  const client = await superuserPool.connect();
   try {
     const userResult = await client.query<{ id: string }>(
       `INSERT INTO auth.users (id, email, aud, role, created_at, updated_at)
@@ -225,8 +230,9 @@ async function main() {
   } finally {
     await connection.close();
     await pool.query('DELETE FROM app.organizations WHERE id = $1', [orgId]);
-    await pool.query('DELETE FROM auth.users WHERE id = $1', [userId]);
+    await superuserPool.query('DELETE FROM auth.users WHERE id = $1', [userId]);
     await pool.end();
+    await superuserPool.end();
     console.log('[TEST] Cleanup done');
   }
 }

@@ -1,5 +1,5 @@
 import { PoolClient } from 'pg';
-import pool from '../pool';
+import dispatcherPool from '../pool-dispatcher';
 import { withTenantContext } from '../transaction';
 
 export type OutboxStatus = 'PENDING' | 'DISPATCHING' | 'DISPATCHED' | 'FAILED';
@@ -34,7 +34,7 @@ export async function createStartWorkflowEvent(
 }
 
 export async function claimPendingEvent(workerId: string): Promise<OutboxEvent | null> {
-  const client = await pool.connect();
+  const client = await dispatcherPool.connect();
   try {
     await client.query('BEGIN');
 
@@ -76,7 +76,7 @@ export async function claimPendingEvent(workerId: string): Promise<OutboxEvent |
 }
 
 export async function markOutboxDispatched(eventId: string): Promise<void> {
-  await pool.query(
+  await dispatcherPool.query(
     `UPDATE app.outbox_events
      SET status = 'DISPATCHED',
          lease_expires_at = NULL,
@@ -87,7 +87,7 @@ export async function markOutboxDispatched(eventId: string): Promise<void> {
 }
 
 export async function markOutboxFailed(eventId: string): Promise<void> {
-  await pool.query(
+  await dispatcherPool.query(
     `UPDATE app.outbox_events
      SET status = 'FAILED',
          lease_expires_at = NULL,
@@ -98,10 +98,37 @@ export async function markOutboxFailed(eventId: string): Promise<void> {
 }
 
 export async function findExpiredLeases(): Promise<OutboxEvent[]> {
-  const result = await pool.query<OutboxEvent>(
+  const result = await dispatcherPool.query<OutboxEvent>(
     `SELECT * FROM app.outbox_events
      WHERE status = 'DISPATCHING'
        AND lease_expires_at < now()`
   );
   return result.rows;
+}
+
+export async function reclaimExpiredLeases(): Promise<OutboxEvent[]> {
+  const result = await dispatcherPool.query<OutboxEvent>(
+    `UPDATE app.outbox_events
+     SET status = 'PENDING',
+         lease_expires_at = NULL,
+         lease_owner = NULL,
+         updated_at = now()
+     WHERE status = 'DISPATCHING'
+       AND lease_expires_at < now()
+     RETURNING *`
+  );
+  return result.rows;
+}
+
+export async function findOutboxByTaskId(
+  taskId: string,
+  organizationId: string
+): Promise<OutboxEvent | null> {
+  return withTenantContext(organizationId, async (client: PoolClient) => {
+    const result = await client.query<OutboxEvent>(
+      'SELECT * FROM app.outbox_events WHERE task_id = $1 AND organization_id = $2',
+      [taskId, organizationId]
+    );
+    return result.rows[0] || null;
+  });
 }

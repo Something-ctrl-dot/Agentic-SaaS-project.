@@ -1,5 +1,6 @@
 import { PoolClient } from 'pg';
 import pool from '../pool';
+import dispatcherPool from '../pool-dispatcher';
 import { withTenantContext } from '../transaction';
 
 export type TaskStatus = 'CREATED' | 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'FAILED' | 'CANCELLED';
@@ -43,8 +44,8 @@ export async function createTask(input: CreateTaskInput): Promise<Task> {
 export async function findTaskById(id: string, organizationId: string): Promise<Task | null> {
   return withTenantContext(organizationId, async (client: PoolClient) => {
     const result = await client.query<Task>(
-      'SELECT * FROM app.tasks WHERE id = $1',
-      [id]
+      'SELECT * FROM app.tasks WHERE id = $1 AND organization_id = $2',
+      [id, organizationId]
     );
     return result.rows[0] || null;
   });
@@ -56,8 +57,8 @@ export async function findTaskByIdempotencyKey(
 ): Promise<Task | null> {
   return withTenantContext(organizationId, async (client: PoolClient) => {
     const result = await client.query<Task>(
-      'SELECT * FROM app.tasks WHERE idempotency_key = $1',
-      [idempotencyKey]
+      'SELECT * FROM app.tasks WHERE idempotency_key = $1 AND organization_id = $2',
+      [idempotencyKey, organizationId]
     );
     return result.rows[0] || null;
   });
@@ -87,26 +88,163 @@ export async function transitionTaskStatus(
   });
 }
 
-export async function requestCancellation(id: string, organizationId: string): Promise<Task | null> {
+export interface RequestCancellationResult {
+  task: Task;
+  transitioned: boolean;
+}
+
+export async function requestCancellation(
+  taskId: string,
+  organizationId: string
+): Promise<RequestCancellationResult | null> {
   return withTenantContext(organizationId, async (client: PoolClient) => {
-    const result = await client.query<Task>(
+    const lockResult = await client.query<Task>(
+      'SELECT * FROM app.tasks WHERE id = $1 AND organization_id = $2 FOR UPDATE',
+      [taskId, organizationId]
+    );
+    if (lockResult.rows.length === 0) return null;
+
+    const task = lockResult.rows[0];
+
+    if (task.status === 'COMPLETED' || task.status === 'FAILED' || task.status === 'CANCELLED') {
+      return { task, transitioned: false };
+    }
+
+    if (task.status === 'CREATED') {
+      const updated = await client.query<Task>(
+        `UPDATE app.tasks
+         SET cancellation_requested = TRUE,
+             status = 'CANCELLED',
+             version = version + 1,
+             updated_at = now()
+         WHERE id = $1
+         RETURNING *`,
+        [taskId]
+      );
+      await client.query(
+        `UPDATE app.outbox_events
+         SET status = 'DISPATCHED',
+             lease_expires_at = NULL,
+             lease_owner = NULL,
+             updated_at = now()
+         WHERE task_id = $1 AND status IN ('PENDING', 'DISPATCHING')`,
+        [taskId]
+      );
+      return { task: updated.rows[0], transitioned: true };
+    }
+
+    if (task.status === 'QUEUED') {
+      const outboxResult = await client.query<{ status: string }>(
+        'SELECT status FROM app.outbox_events WHERE task_id = $1',
+        [taskId]
+      );
+      const outboxStatus = outboxResult.rows[0]?.status;
+
+      if (outboxStatus === 'PENDING') {
+        const updated = await client.query<Task>(
+          `UPDATE app.tasks
+           SET cancellation_requested = TRUE,
+               status = 'CANCELLED',
+               version = version + 1,
+               updated_at = now()
+           WHERE id = $1
+           RETURNING *`,
+          [taskId]
+        );
+        await client.query(
+          `UPDATE app.outbox_events
+           SET status = 'DISPATCHED',
+               lease_expires_at = NULL,
+               lease_owner = NULL,
+               updated_at = now()
+           WHERE task_id = $1 AND status = 'PENDING'`,
+          [taskId]
+        );
+        return { task: updated.rows[0], transitioned: true };
+      }
+
+      const updated = await client.query<Task>(
+        `UPDATE app.tasks
+         SET cancellation_requested = TRUE,
+             version = version + 1,
+             updated_at = now()
+         WHERE id = $1
+         RETURNING *`,
+        [taskId]
+      );
+      return { task: updated.rows[0], transitioned: false };
+    }
+
+    // RUNNING
+    const updated = await client.query<Task>(
       `UPDATE app.tasks
        SET cancellation_requested = TRUE,
            version = version + 1,
            updated_at = now()
        WHERE id = $1
-         AND status IN ('CREATED', 'QUEUED', 'RUNNING')
        RETURNING *`,
-      [id]
+      [taskId]
     );
-    return result.rows[0] || null;
+    return { task: updated.rows[0], transitioned: false };
   });
+}
+
+export interface CreateTaskWithOutboxResult {
+  task: Task;
+  created: boolean;
+}
+
+export async function createTaskWithOutbox(
+  input: CreateTaskInput
+): Promise<CreateTaskWithOutboxResult> {
+  return withTenantContext(input.organizationId, async (client: PoolClient) => {
+    const insertResult = await client.query<Task>(
+      `INSERT INTO app.tasks (organization_id, project_id, created_by, idempotency_key, input)
+       VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (organization_id, idempotency_key) DO NOTHING
+       RETURNING *`,
+      [input.organizationId, input.projectId, input.userId, input.idempotencyKey, input.input || null]
+    );
+
+    if (insertResult.rows.length === 0) {
+      const existingResult = await client.query<Task>(
+        `SELECT * FROM app.tasks WHERE organization_id = $1 AND idempotency_key = $2`,
+        [input.organizationId, input.idempotencyKey]
+      );
+      return { task: existingResult.rows[0], created: false };
+    }
+
+    const task = insertResult.rows[0];
+    const workflowId = `task-${task.id}`;
+
+    await client.query(
+      `INSERT INTO app.workflow_runs (task_id, organization_id, temporal_workflow_id)
+       VALUES ($1, $2, $3)`,
+      [task.id, input.organizationId, workflowId]
+    );
+
+    await client.query(
+      `INSERT INTO app.outbox_events (organization_id, task_id, event_type)
+       VALUES ($1, $2, 'START_WORKFLOW')`,
+      [input.organizationId, task.id]
+    );
+
+    return { task, created: true };
+  });
+}
+
+export async function findTaskByIdAdmin(taskId: string): Promise<Task | null> {
+  const result = await dispatcherPool.query<Task>(
+    'SELECT * FROM app.tasks WHERE id = $1',
+    [taskId]
+  );
+  return result.rows[0] || null;
 }
 
 export async function findTasksNeedingCancellation(): Promise<Task[]> {
   // This query is used by the cancellation reconciler - no tenant context needed
   // because it's a system-level operation
-  const result = await pool.query<Task>(
+  const result = await dispatcherPool.query<Task>(
     `SELECT * FROM app.tasks
      WHERE cancellation_requested = TRUE
        AND status IN ('QUEUED', 'RUNNING')`
