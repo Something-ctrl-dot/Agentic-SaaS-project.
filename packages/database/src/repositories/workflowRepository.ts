@@ -42,7 +42,7 @@ export async function updateWorkflowRunAfterStart(
   return withTenantContext(organizationId, async (client: PoolClient) => {
     const result = await client.query<WorkflowRun>(
       `UPDATE app.workflow_runs
-       SET temporal_run_id = $3,
+       SET temporal_run_id = $2,
            status = 'RUNNING',
            started_at = now(),
            updated_at = now()
