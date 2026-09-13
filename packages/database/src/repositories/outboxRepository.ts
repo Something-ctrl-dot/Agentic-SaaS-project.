@@ -75,26 +75,38 @@ export async function claimPendingEvent(workerId: string): Promise<OutboxEvent |
   }
 }
 
-export async function markOutboxDispatched(eventId: string): Promise<void> {
-  await dispatcherPool.query(
+export async function markOutboxDispatched(
+  eventId: string,
+  leaseOwner: string
+): Promise<boolean> {
+  const result = await dispatcherPool.query(
     `UPDATE app.outbox_events
      SET status = 'DISPATCHED',
          lease_expires_at = NULL,
          updated_at = now()
-     WHERE id = $1`,
-    [eventId]
+     WHERE id = $1
+       AND status = 'DISPATCHING'
+       AND lease_owner = $2`,
+    [eventId, leaseOwner]
   );
+  return (result.rowCount ?? 0) > 0;
 }
 
-export async function markOutboxFailed(eventId: string): Promise<void> {
-  await dispatcherPool.query(
+export async function markOutboxFailed(
+  eventId: string,
+  leaseOwner: string
+): Promise<boolean> {
+  const result = await dispatcherPool.query(
     `UPDATE app.outbox_events
      SET status = 'FAILED',
          lease_expires_at = NULL,
          updated_at = now()
-     WHERE id = $1`,
-    [eventId]
+     WHERE id = $1
+       AND status = 'DISPATCHING'
+       AND lease_owner = $2`,
+    [eventId, leaseOwner]
   );
+  return (result.rowCount ?? 0) > 0;
 }
 
 export async function findExpiredLeases(): Promise<OutboxEvent[]> {

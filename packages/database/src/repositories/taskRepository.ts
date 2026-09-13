@@ -241,6 +241,42 @@ export async function findTaskByIdAdmin(taskId: string): Promise<Task | null> {
   return result.rows[0] || null;
 }
 
+export interface TransitionToQueuedResult {
+  transitioned: boolean;
+  task: Task;
+}
+
+export async function transitionTaskToQueued(
+  taskId: string,
+  organizationId: string
+): Promise<TransitionToQueuedResult | null> {
+  return withTenantContext(organizationId, async (client: PoolClient) => {
+    const result = await client.query<Task>(
+      `UPDATE app.tasks
+       SET status = 'QUEUED',
+           version = version + 1,
+           updated_at = now()
+       WHERE id = $1
+         AND organization_id = $2
+         AND status = 'CREATED'
+         AND cancellation_requested = FALSE
+       RETURNING *`,
+      [taskId, organizationId]
+    );
+
+    if (result.rows.length > 0) {
+      return { transitioned: true, task: result.rows[0] };
+    }
+
+    const current = await client.query<Task>(
+      'SELECT * FROM app.tasks WHERE id = $1 AND organization_id = $2',
+      [taskId, organizationId]
+    );
+    if (current.rows.length === 0) return null;
+    return { transitioned: false, task: current.rows[0] };
+  });
+}
+
 export async function findTasksNeedingCancellation(): Promise<Task[]> {
   // This query is used by the cancellation reconciler - no tenant context needed
   // because it's a system-level operation
