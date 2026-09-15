@@ -287,3 +287,33 @@ export async function findTasksNeedingCancellation(): Promise<Task[]> {
   );
   return result.rows;
 }
+
+export interface CancellationCandidate {
+  task_id: string;
+  organization_id: string;
+  task_status: TaskStatus;
+  temporal_workflow_id: string;
+  workflow_run_status: 'DISPATCH_PENDING' | 'RUNNING' | 'COMPLETED' | 'FAILED' | 'CANCELLED';
+}
+
+export async function findCancellationCandidates(
+  limit: number = 50
+): Promise<CancellationCandidate[]> {
+  const result = await dispatcherPool.query<CancellationCandidate>(
+    `SELECT
+       t.id AS task_id,
+       t.organization_id,
+       t.status AS task_status,
+       wr.temporal_workflow_id,
+       wr.status AS workflow_run_status
+     FROM app.tasks t
+     INNER JOIN app.workflow_runs wr ON wr.task_id = t.id
+     WHERE t.cancellation_requested = TRUE
+       AND t.status = 'RUNNING'
+       AND wr.status IN ('RUNNING', 'DISPATCH_PENDING')
+     ORDER BY t.updated_at ASC
+     LIMIT $1`,
+    [limit]
+  );
+  return result.rows;
+}

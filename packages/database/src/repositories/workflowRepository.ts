@@ -63,13 +63,14 @@ export async function updateWorkflowRunStatus(
   return withTenantContext(organizationId, async (client: PoolClient) => {
     const result = await client.query<WorkflowRun>(
       `UPDATE app.workflow_runs
-       SET status = $3,
-           error_message = COALESCE($4, error_message),
-           completed_at = CASE WHEN $3 IN ('COMPLETED','FAILED','CANCELLED') THEN now() ELSE completed_at END,
+       SET status = $2,
+           error_message = COALESCE($3, error_message),
+           completed_at = CASE WHEN $2 IN ('COMPLETED','FAILED','CANCELLED') THEN now() ELSE completed_at END,
            updated_at = now()
        WHERE task_id = $1
+         AND organization_id = $4
        RETURNING *`,
-      [taskId, status, errorMessage || null]
+      [taskId, status, errorMessage || null, organizationId]
     );
     return result.rows[0] || null;
   });

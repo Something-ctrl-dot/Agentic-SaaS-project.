@@ -3,6 +3,7 @@ import { pingWorkflow } from './workflows/pingWorkflow';
 import * as taskActivities from './activities/taskActivities';
 import { runDispatcher } from './dispatcher';
 import { runLeaseRecovery } from './dispatcher/leaseRecovery';
+import { runCancellationReconciler } from './dispatcher/cancellationReconciler';
 import { closeTemporalClient } from './temporalClient';
 
 const TEMPORAL_ADDRESS = process.env.TEMPORAL_ADDRESS || 'localhost:7233';
@@ -36,6 +37,7 @@ async function main(): Promise<void> {
     worker.run(),
     runDispatcher(abortController.signal),
     runLeaseRecovery(abortController.signal),
+    runCancellationReconciler(abortController.signal),
   ]);
 
   await closeTemporalClient();
