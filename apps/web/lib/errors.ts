@@ -4,6 +4,9 @@ export type ApiErrorCode =
   | 'USER_EXISTS'
   | 'USER_NOT_FOUND'
   | 'UNAUTHORIZED'
+  | 'FORBIDDEN'
+  | 'NOT_FOUND'
+  | 'CONFLICT'
   | 'INTERNAL_ERROR';
 
 export function apiError(code: ApiErrorCode, message: string, status = 400) {
