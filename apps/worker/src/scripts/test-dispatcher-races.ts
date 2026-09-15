@@ -77,6 +77,21 @@ async function countWorkflowRuns(taskId: string): Promise<number> {
   return parseInt(r.rows[0].count, 10);
 }
 
+async function claimSpecificEvent(taskId: string, workerId: string): Promise<OutboxEvent | null> {
+  const r = await dispatcherPool.query<OutboxEvent>(
+    `UPDATE app.outbox_events
+     SET status = 'DISPATCHING',
+         lease_owner = $2,
+         lease_expires_at = now() + interval '30 seconds',
+         attempts = attempts + 1,
+         updated_at = now()
+     WHERE task_id = $1 AND status = 'PENDING'
+     RETURNING *`,
+    [taskId, workerId]
+  );
+  return r.rows[0] || null;
+}
+
 async function main() {
   console.log('[RACES] Starting Step 3.2 critical race tests');
   const { userId, orgId } = await createFixture();
@@ -95,7 +110,7 @@ async function main() {
       });
       console.log(`[RACES] Task created: ${created.task.id}`);
 
-      const claimed = await claimPendingEvent('race-3-A');
+      const claimed = await claimSpecificEvent(created.task.id, 'race-3-A');
       if (!claimed || claimed.task_id !== created.task.id) {
         results.push({ name: '3. Cancellation during dispatch', pass: false, detail: 'claim mismatch' });
       } else {
@@ -146,7 +161,7 @@ async function main() {
         console.log(`[RACES] Manual workflow start error: ${err}`);
       }
 
-      const claimed = await claimPendingEvent('race-4-A');
+      const claimed = await claimSpecificEvent(created.task.id, 'race-4-A');
       if (!claimed || claimed.task_id !== created.task.id) {
         results.push({ name: '4. Duplicate workflow start', pass: false, detail: 'claim mismatch' });
       } else {
