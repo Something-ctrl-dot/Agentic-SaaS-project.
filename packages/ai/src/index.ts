@@ -7,3 +7,12 @@ export type {
 export { LLMProviderError } from './providers/types';
 export { OllamaProvider } from './providers/ollama';
 export type { OllamaProviderConfig } from './providers/ollama';
+
+export type {
+  ToolDefinition,
+  ToolExecutionContext,
+  ToolErrorCode,
+  ToolRegistryErrorCode,
+} from './tools/types';
+export { ToolError, ToolRegistryError } from './tools/types';
+export { ToolRegistry } from './tools/registry';
