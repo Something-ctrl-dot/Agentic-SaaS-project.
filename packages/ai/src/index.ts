@@ -20,3 +20,14 @@ export { ToolRegistry } from './tools/registry';
 export type { WebSearchInput, WebSearchOutput, SearchResult } from './tools/search';
 export { SearXNGClient, createWebSearchTool, webSearchInputSchema } from './tools/search';
 export type { SearXNGClientConfig, SearXNGRawResult, WebSearchToolConfig } from './tools/search';
+
+export type { FetchPageInput, FetchPageOutput } from './tools/fetch';
+export { createFetchPageTool, fetchPageInputSchema, BrowserPool } from './tools/fetch';
+export type { FetchPageToolConfig, BrowserPoolConfig, UrlValidationResult } from './tools/fetch';
+export {
+  validateUrlForFetch,
+  parseAndValidateUrl,
+  isIpBlocked,
+  isLocalhostName,
+  isObfuscatedIp,
+} from './tools/fetch';
