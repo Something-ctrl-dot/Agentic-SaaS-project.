@@ -84,6 +84,19 @@ services:
     volumes:
       - ollama_data:/root/.ollama
 
+  searxng:
+    image: searxng/searxng:2026.6.5-37187dc2d
+    container_name: agentic-searxng
+    restart: unless-stopped
+    ports:
+      - "8081:8080"
+    volumes:
+      - ./infra/searxng:/etc/searxng:rw
+    environment:
+      - SEARXNG_BASE_URL=http://localhost:8081/
+      - SEARXNG_SECRET=local-dev-secret-key-change-in-production
+
 volumes:
   postgres_data:
   ollama_data:
+  searxng_data:

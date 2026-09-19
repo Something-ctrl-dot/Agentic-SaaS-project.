@@ -16,3 +16,7 @@ export type {
 } from './tools/types';
 export { ToolError, ToolRegistryError } from './tools/types';
 export { ToolRegistry } from './tools/registry';
+
+export type { WebSearchInput, WebSearchOutput, SearchResult } from './tools/search';
+export { SearXNGClient, createWebSearchTool, webSearchInputSchema } from './tools/search';
+export type { SearXNGClientConfig, SearXNGRawResult, WebSearchToolConfig } from './tools/search';
