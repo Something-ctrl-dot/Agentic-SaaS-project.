@@ -45,3 +45,17 @@ export {
   SYSTEM_PROMPT,
   buildExtractionPrompt,
 } from './claims';
+
+export type {
+  ClaimBundle,
+  SynthesizeBriefInput,
+  SynthesizeBriefOutput,
+  BriefSection,
+  SynthesisErrorCode,
+} from './synthesis';
+export {
+  synthesizeBrief,
+  SynthesisError,
+  SYNTHESIS_SYSTEM_PROMPT,
+  buildSynthesisPrompt,
+} from './synthesis';
