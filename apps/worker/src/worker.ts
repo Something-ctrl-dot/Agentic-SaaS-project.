@@ -3,6 +3,7 @@ import { pingWorkflow } from './workflows/pingWorkflow';
 import * as taskActivities from './activities/taskActivities';
 import { extractClaimsActivity } from './activities/extractClaimsActivity';
 import { synthesizeBriefActivity } from './activities/synthesizeBriefActivity';
+import { verifyBriefActivity } from './activities/verifyBriefActivity';
 import { runDispatcher } from './dispatcher';
 import { runLeaseRecovery } from './dispatcher/leaseRecovery';
 import { runCancellationReconciler } from './dispatcher/cancellationReconciler';
@@ -19,7 +20,7 @@ async function main(): Promise<void> {
     namespace: 'default',
     taskQueue: TASK_QUEUE,
     workflowsPath: require.resolve('./workflows/pingWorkflow'),
-    activities: { ...taskActivities, extractClaimsActivity, synthesizeBriefActivity },
+    activities: { ...taskActivities, extractClaimsActivity, synthesizeBriefActivity, verifyBriefActivity },
   });
 
   const abortController = new AbortController();

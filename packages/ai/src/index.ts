@@ -59,3 +59,21 @@ export {
   SYNTHESIS_SYSTEM_PROMPT,
   buildSynthesisPrompt,
 } from './synthesis';
+
+export type {
+  ClaimVerificationStatus,
+  ClaimVerification,
+  SourceRecord,
+  VerifyBriefInput,
+  VerifyBriefOutput,
+  VerifyBriefConfig,
+  VerificationErrorCode,
+} from './verification';
+export {
+  verifyBrief,
+  computePassed,
+  VerificationError,
+  DEFAULT_VERIFY_CONFIG,
+  VERIFICATION_SYSTEM_PROMPT,
+  buildVerificationPrompt,
+} from './verification';
