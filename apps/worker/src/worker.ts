@@ -1,6 +1,7 @@
 import { Worker, NativeConnection } from '@temporalio/worker';
 import { pingWorkflow } from './workflows/pingWorkflow';
 import * as taskActivities from './activities/taskActivities';
+import { extractClaimsActivity } from './activities/extractClaimsActivity';
 import { runDispatcher } from './dispatcher';
 import { runLeaseRecovery } from './dispatcher/leaseRecovery';
 import { runCancellationReconciler } from './dispatcher/cancellationReconciler';
@@ -17,7 +18,7 @@ async function main(): Promise<void> {
     namespace: 'default',
     taskQueue: TASK_QUEUE,
     workflowsPath: require.resolve('./workflows/pingWorkflow'),
-    activities: taskActivities,
+    activities: { ...taskActivities, extractClaimsActivity },
   });
 
   const abortController = new AbortController();

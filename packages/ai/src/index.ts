@@ -31,3 +31,17 @@ export {
   isLocalhostName,
   isObfuscatedIp,
 } from './tools/fetch';
+
+export type {
+  ExtractClaimsInput,
+  ExtractClaimsOutput,
+  Claim,
+  ExtractionErrorCode,
+} from './claims';
+export {
+  extractClaims,
+  deriveClaimId,
+  ExtractionError,
+  SYSTEM_PROMPT,
+  buildExtractionPrompt,
+} from './claims';
