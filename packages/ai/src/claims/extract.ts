@@ -23,14 +23,15 @@ const inputSchema = z.object({
   }),
 });
 
+const claimItemSchema = z.preprocess(
+  (val) => (typeof val === 'string' ? { text: val } : val),
+  z.object({
+    text: z.string().min(MIN_CLAIM_LENGTH).max(MAX_CLAIM_LENGTH),
+  })
+);
+
 const llmOutputSchema = z.object({
-  claims: z
-    .array(
-      z.object({
-        text: z.string().min(MIN_CLAIM_LENGTH).max(MAX_CLAIM_LENGTH),
-      })
-    )
-    .max(MAX_CLAIMS),
+  claims: z.array(claimItemSchema).max(MAX_CLAIMS),
 });
 
 export type ExtractionErrorCode =

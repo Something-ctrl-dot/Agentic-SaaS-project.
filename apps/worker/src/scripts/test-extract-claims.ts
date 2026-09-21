@@ -288,6 +288,137 @@ async function t10_stableClaimIds(): Promise<void> {
   }
 }
 
+async function t11_bareStringArrayAccepted(): Promise<void> {
+  console.log('[CLAIMS] T11: bare-string array accepted');
+  const provider = makeMockProvider(() => ({
+    text: '',
+    parsed: {
+      claims: [
+        'Example Corp is a technology company.',
+        'Example Corp was founded in 2015.',
+      ],
+    },
+    model: 'mock',
+    latencyMs: 1,
+  }));
+  try {
+    const out = await extractClaims(inputFixture, provider);
+    const pass =
+      out.claims.length === 2 &&
+      out.claims.every((c) => typeof c.text === 'string' && c.text.length > 0) &&
+      out.claims.every((c) => c.sourceIds.length === 1 && c.sourceIds[0] === 'src-1') &&
+      out.claims.every((c) => typeof c.id === 'string' && c.id.length === 16);
+    record('T11 bare-string array', pass, `count=${out.claims.length}`);
+  } catch (err) {
+    record('T11 bare-string array', false, `threw: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+async function t12_mixedArrayAccepted(): Promise<void> {
+  console.log('[CLAIMS] T12: mixed object/string array accepted');
+  const provider = makeMockProvider(() => ({
+    text: '',
+    parsed: {
+      claims: [
+        { text: 'Example Corp is a technology company.' },
+        'Example Corp was founded in 2015.',
+      ],
+    },
+    model: 'mock',
+    latencyMs: 1,
+  }));
+  try {
+    const out = await extractClaims(inputFixture, provider);
+    const pass =
+      out.claims.length === 2 &&
+      out.claims.every((c) => c.sourceIds.length === 1 && c.sourceIds[0] === 'src-1');
+    record('T12 mixed array', pass, `count=${out.claims.length}`);
+  } catch (err) {
+    record('T12 mixed array', false, `threw: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+async function t13_emptyClaimsAccepted(): Promise<void> {
+  console.log('[CLAIMS] T13: empty claims array');
+  const provider = makeMockProvider(() => ({
+    text: '',
+    parsed: { claims: [] },
+    model: 'mock',
+    latencyMs: 1,
+  }));
+  try {
+    const out = await extractClaims(inputFixture, provider);
+    record('T13 empty claims', out.claims.length === 0, `count=${out.claims.length}`);
+  } catch (err) {
+    record('T13 empty claims', false, `threw: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+async function t14_extraFieldsStripped(): Promise<void> {
+  console.log('[CLAIMS] T14: unrelated extra fields stripped, no fabrication');
+  const provider = makeMockProvider(() => ({
+    text: '',
+    parsed: {
+      claims: [
+        { text: 'Example Corp is a technology company.', confidence: 0.9, source: 'sentence 1' },
+      ],
+      meta: { note: 'extra top-level field' },
+    },
+    model: 'mock',
+    latencyMs: 1,
+  }));
+  try {
+    const out = await extractClaims(inputFixture, provider);
+    const pass =
+      out.claims.length === 1 &&
+      out.claims[0].text === 'Example Corp is a technology company.' &&
+      out.claims[0].sourceIds[0] === 'src-1';
+    record('T14 extra fields stripped', pass, `count=${out.claims.length}`);
+  } catch (err) {
+    record('T14 extra fields stripped', false, `threw: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+async function t15_malformedElementRejected(): Promise<void> {
+  console.log('[CLAIMS] T15: malformed element in array rejected');
+  const provider = makeMockProvider(() => ({
+    text: '',
+    parsed: {
+      claims: [
+        { text: 'Example Corp is a technology company.' },
+        42,
+        'Example Corp was founded in 2015.',
+      ],
+    },
+    model: 'mock',
+    latencyMs: 1,
+  }));
+  try {
+    await extractClaims(inputFixture, provider);
+    record('T15 malformed element rejected', false, 'expected throw, got success');
+  } catch (err) {
+    const pass = err instanceof ExtractionError && err.code === 'INVALID_OUTPUT';
+    record('T15 malformed element rejected', pass, `code=${err instanceof ExtractionError ? err.code : 'other'}`);
+  }
+}
+
+async function t16_topLevelNotObjectRejected(): Promise<void> {
+  console.log('[CLAIMS] T16: top-level parsed not an object rejected');
+  const provider = makeMockProvider(() => ({
+    text: '',
+    parsed: ['not', 'an', 'object'],
+    model: 'mock',
+    latencyMs: 1,
+  }));
+  try {
+    await extractClaims(inputFixture, provider);
+    record('T16 top-level not object', false, 'expected throw, got success');
+  } catch (err) {
+    const pass = err instanceof ExtractionError && err.code === 'INVALID_OUTPUT';
+    record('T16 top-level not object', pass, `code=${err instanceof ExtractionError ? err.code : 'other'}`);
+  }
+}
+
 async function main(): Promise<void> {
   console.log('[CLAIMS] Phase 3.5 ExtractClaims tests');
 
@@ -301,6 +432,12 @@ async function main(): Promise<void> {
   await t8_promptInjection();
   await t9_duplicatesHandled();
   await t10_stableClaimIds();
+  await t11_bareStringArrayAccepted();
+  await t12_mixedArrayAccepted();
+  await t13_emptyClaimsAccepted();
+  await t14_extraFieldsStripped();
+  await t15_malformedElementRejected();
+  await t16_topLevelNotObjectRejected();
 
   console.log('');
   console.log('[CLAIMS] Results:');
