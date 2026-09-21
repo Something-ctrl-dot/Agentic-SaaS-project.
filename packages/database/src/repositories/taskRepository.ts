@@ -5,6 +5,8 @@ import { withTenantContext } from '../transaction';
 
 export type TaskStatus = 'CREATED' | 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'FAILED' | 'CANCELLED';
 
+export type WorkflowKind = 'ping' | 'research_company';
+
 export interface Task {
   id: string;
   organization_id: string;
@@ -12,6 +14,7 @@ export interface Task {
   created_by: string;
   idempotency_key: string;
   status: TaskStatus;
+  workflow_kind: WorkflowKind;
   cancellation_requested: boolean;
   input: Record<string, unknown> | null;
   output: Record<string, unknown> | null;
@@ -27,15 +30,16 @@ export interface CreateTaskInput {
   userId: string;
   idempotencyKey: string;
   input?: Record<string, unknown>;
+  workflowKind?: WorkflowKind;
 }
 
 export async function createTask(input: CreateTaskInput): Promise<Task> {
   return withTenantContext(input.organizationId, async (client: PoolClient) => {
     const result = await client.query<Task>(
-      `INSERT INTO app.tasks (organization_id, project_id, created_by, idempotency_key, input)
-       VALUES ($1, $2, $3, $4, $5)
+      `INSERT INTO app.tasks (organization_id, project_id, created_by, idempotency_key, input, workflow_kind)
+       VALUES ($1, $2, $3, $4, $5, $6)
        RETURNING *`,
-      [input.organizationId, input.projectId, input.userId, input.idempotencyKey, input.input || null]
+      [input.organizationId, input.projectId, input.userId, input.idempotencyKey, input.input || null, input.workflowKind ?? 'ping']
     );
     return result.rows[0];
   });
@@ -199,11 +203,11 @@ export async function createTaskWithOutbox(
 ): Promise<CreateTaskWithOutboxResult> {
   return withTenantContext(input.organizationId, async (client: PoolClient) => {
     const insertResult = await client.query<Task>(
-      `INSERT INTO app.tasks (organization_id, project_id, created_by, idempotency_key, input)
-       VALUES ($1, $2, $3, $4, $5)
+      `INSERT INTO app.tasks (organization_id, project_id, created_by, idempotency_key, input, workflow_kind)
+       VALUES ($1, $2, $3, $4, $5, $6)
        ON CONFLICT (organization_id, idempotency_key) DO NOTHING
        RETURNING *`,
-      [input.organizationId, input.projectId, input.userId, input.idempotencyKey, input.input || null]
+      [input.organizationId, input.projectId, input.userId, input.idempotencyKey, input.input || null, input.workflowKind ?? 'ping']
     );
 
     if (insertResult.rows.length === 0) {

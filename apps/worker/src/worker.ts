@@ -4,6 +4,8 @@ import * as taskActivities from './activities/taskActivities';
 import { extractClaimsActivity } from './activities/extractClaimsActivity';
 import { synthesizeBriefActivity } from './activities/synthesizeBriefActivity';
 import { verifyBriefActivity } from './activities/verifyBriefActivity';
+import { webSearchActivity } from './activities/webSearchActivity';
+import { fetchPageActivity } from './activities/fetchPageActivity';
 import { runDispatcher } from './dispatcher';
 import { runLeaseRecovery } from './dispatcher/leaseRecovery';
 import { runCancellationReconciler } from './dispatcher/cancellationReconciler';
@@ -19,8 +21,8 @@ async function main(): Promise<void> {
     connection,
     namespace: 'default',
     taskQueue: TASK_QUEUE,
-    workflowsPath: require.resolve('./workflows/pingWorkflow'),
-    activities: { ...taskActivities, extractClaimsActivity, synthesizeBriefActivity, verifyBriefActivity },
+    workflowsPath: require.resolve('./workflows'),
+    activities: { ...taskActivities, extractClaimsActivity, synthesizeBriefActivity, verifyBriefActivity, webSearchActivity, fetchPageActivity },
   });
 
   const abortController = new AbortController();

@@ -166,21 +166,45 @@ export async function processOutboxEvent(event: OutboxEvent, workerId: string): 
     return;
   }
 
-  // 7. Start Temporal workflow
+  // 7. Start Temporal workflow (routing by workflow_kind)
   const workflowId = `task-${taskId}`;
   const temporalClient = getTemporalClient();
 
+  const commonContext = {
+    taskId,
+    organizationId: orgId,
+    projectId: refreshed.project_id ?? undefined,
+    userId: refreshed.created_by,
+  };
+
+  let workflowName: string;
+  let workflowArgs: unknown[];
+
+  if (refreshed.workflow_kind === 'research_company') {
+    const input = refreshed.input as Record<string, unknown> | null;
+    const companyName =
+      input && typeof input.companyName === 'string' ? input.companyName : null;
+    if (!companyName) {
+      log('error', 'research_company task missing companyName in input', { eventId, taskId });
+      const ok = await markOutboxFailed(eventId, workerId);
+      if (ok) {
+        await safeTransitionTaskFailed(taskId, orgId);
+      }
+      return;
+    }
+    workflowName = 'researchCompanyWorkflow';
+    workflowArgs = [{ ...commonContext, companyName }];
+  } else {
+    workflowName = 'pingWorkflow';
+    workflowArgs = [commonContext];
+  }
+
   try {
-    const handle = await temporalClient.workflow.start('pingWorkflow', {
+    const handle = await temporalClient.workflow.start(workflowName, {
       taskQueue: TASK_QUEUE,
       workflowId,
       workflowIdReusePolicy: 'REJECT_DUPLICATE',
-      args: [{
-        taskId,
-        organizationId: orgId,
-        projectId: refreshed.project_id ?? undefined,
-        userId: refreshed.created_by,
-      }],
+      args: workflowArgs,
     });
 
     log('info', 'workflow started', { eventId, taskId, workflowId, runId: handle.firstExecutionRunId });

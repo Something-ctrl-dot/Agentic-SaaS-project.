@@ -1,0 +1,229 @@
+import { proxyActivities, isCancellation } from '@temporalio/workflow';
+import { ApplicationFailure } from '@temporalio/common';
+import type * as taskActivities from '../activities/taskActivities';
+import type * as webSearch from '../activities/webSearchActivity';
+import type * as fetchPage from '../activities/fetchPageActivity';
+import type * as extractClaims from '../activities/extractClaimsActivity';
+import type * as synthesizeBrief from '../activities/synthesizeBriefActivity';
+import type * as verifyBrief from '../activities/verifyBriefActivity';
+import type {
+  ClaimBundle,
+  FetchPageOutput,
+  SynthesizeBriefOutput,
+  VerifyBriefOutput,
+} from '@agentic/ai';
+import {
+  buildSearchQueries,
+  collectUrlsForFetch,
+  validateAndNormalizeCompanyName,
+  MAX_RESULTS_PER_QUERY,
+} from './researchCompanyHelpers';
+
+const { markTaskRunning, markTaskCompleted, markTaskFailed } =
+  proxyActivities<typeof taskActivities>({
+    startToCloseTimeout: '30 seconds',
+    retry: {
+      maximumAttempts: 3,
+      initialInterval: '1 second',
+      maximumInterval: '10 seconds',
+      backoffCoefficient: 2,
+    },
+  });
+
+const { webSearchActivity } = proxyActivities<typeof webSearch>({
+  startToCloseTimeout: '30 seconds',
+  retry: {
+    maximumAttempts: 3,
+    initialInterval: '1 second',
+    maximumInterval: '10 seconds',
+    backoffCoefficient: 2,
+  },
+});
+
+const { fetchPageActivity } = proxyActivities<typeof fetchPage>({
+  startToCloseTimeout: '120 seconds',
+  retry: {
+    maximumAttempts: 2,
+    initialInterval: '2 seconds',
+    maximumInterval: '10 seconds',
+    backoffCoefficient: 2,
+  },
+});
+
+const { extractClaimsActivity } = proxyActivities<typeof extractClaims>({
+  startToCloseTimeout: '90 seconds',
+  retry: {
+    maximumAttempts: 3,
+    initialInterval: '2 seconds',
+    maximumInterval: '15 seconds',
+    backoffCoefficient: 2,
+  },
+});
+
+const { synthesizeBriefActivity } = proxyActivities<typeof synthesizeBrief>({
+  startToCloseTimeout: '90 seconds',
+  retry: {
+    maximumAttempts: 3,
+    initialInterval: '2 seconds',
+    maximumInterval: '15 seconds',
+    backoffCoefficient: 2,
+  },
+});
+
+const { verifyBriefActivity } = proxyActivities<typeof verifyBrief>({
+  startToCloseTimeout: '90 seconds',
+  retry: {
+    maximumAttempts: 3,
+    initialInterval: '2 seconds',
+    maximumInterval: '15 seconds',
+    backoffCoefficient: 2,
+  },
+});
+
+export interface ResearchCompanyWorkflowInput {
+  taskId: string;
+  organizationId: string;
+  projectId?: string;
+  userId: string;
+  companyName: string;
+}
+
+export interface ResearchCompanyWorkflowOutput {
+  companyName: string;
+  brief: SynthesizeBriefOutput;
+  verification: VerifyBriefOutput;
+  sourceIds: string[];
+}
+
+interface FetchedSource {
+  sourceId: string;
+  source: FetchPageOutput;
+}
+
+function extractErrorMessage(err: unknown): string {
+  if (!err || typeof err !== 'object') return 'Unknown error';
+  const e = err as { message?: string; cause?: unknown };
+  if (e.cause) {
+    const nested = extractErrorMessage(e.cause);
+    if (nested && nested !== 'Unknown error') return nested;
+  }
+  return e.message || 'Unknown error';
+}
+
+export async function researchCompanyWorkflow(
+  input: ResearchCompanyWorkflowInput
+): Promise<ResearchCompanyWorkflowOutput> {
+  const companyName = validateAndNormalizeCompanyName(input.companyName);
+
+  await markTaskRunning({
+    taskId: input.taskId,
+    organizationId: input.organizationId,
+    expectedStatus: 'QUEUED',
+  });
+
+  try {
+    const queries = buildSearchQueries(companyName);
+
+    const selectedUrls = await collectUrlsForFetch(queries, async (q, max) => {
+      const res = await webSearchActivity({
+        query: q,
+        maxResults: max,
+        organizationId: input.organizationId,
+        taskId: input.taskId,
+      });
+      return res.results.map((r) => r.url);
+    });
+
+    if (selectedUrls.length === 0) {
+      throw ApplicationFailure.nonRetryable(
+        'Web search returned no usable results',
+        'NO_SOURCES'
+      );
+    }
+
+    const fetched: FetchedSource[] = [];
+    for (const url of selectedUrls) {
+      try {
+        const f = await fetchPageActivity({
+          url,
+          organizationId: input.organizationId,
+          taskId: input.taskId,
+        });
+        fetched.push({ sourceId: f.sourceId, source: f.source });
+      } catch (err) {
+        if (isCancellation(err)) throw err;
+        // Skip this source; continue with the remaining selected URLs.
+      }
+    }
+
+    if (fetched.length === 0) {
+      throw ApplicationFailure.nonRetryable(
+        'All selected page fetches failed',
+        'NO_SOURCES'
+      );
+    }
+
+    const bundles: ClaimBundle[] = [];
+    for (const f of fetched) {
+      const out = await extractClaimsActivity({
+        sourceId: f.sourceId,
+        source: f.source,
+      });
+      if (out.claims.length > 0) {
+        bundles.push({ sourceId: f.sourceId, claims: out.claims });
+      }
+    }
+
+    if (bundles.length === 0) {
+      throw ApplicationFailure.nonRetryable(
+        'No claims extracted from any source',
+        'NO_CLAIMS'
+      );
+    }
+
+    const brief = await synthesizeBriefActivity({ bundles });
+
+    const allClaims = bundles.flatMap((b) => b.claims);
+    const allSources = fetched.map((f) => ({
+      sourceId: f.sourceId,
+      source: f.source,
+    }));
+    const verification = await verifyBriefActivity({
+      brief,
+      claims: allClaims,
+      sources: allSources,
+    });
+
+    const sourceIds = fetched.map((f) => f.sourceId).sort();
+    const output: ResearchCompanyWorkflowOutput = {
+      companyName,
+      brief,
+      verification,
+      sourceIds,
+    };
+
+    await markTaskCompleted({
+      taskId: input.taskId,
+      organizationId: input.organizationId,
+      expectedStatus: 'RUNNING',
+      output: output as unknown as Record<string, unknown>,
+    });
+
+    return output;
+  } catch (err) {
+    if (isCancellation(err)) throw err;
+
+    const errorMessage = extractErrorMessage(err);
+    try {
+      await markTaskFailed({
+        taskId: input.taskId,
+        organizationId: input.organizationId,
+        expectedStatus: 'RUNNING',
+        errorMessage,
+      });
+    } catch {
+      // Preserve the original workflow failure.
+    }
+    throw err;
+  }
+}
