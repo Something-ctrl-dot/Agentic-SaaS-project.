@@ -15,6 +15,7 @@ import type {
 import {
   buildSearchQueries,
   collectUrlsForFetch,
+  isUsableFetchedSource,
   validateAndNormalizeCompanyName,
   MAX_RESULTS_PER_QUERY,
 } from './researchCompanyHelpers';
@@ -149,7 +150,9 @@ export async function researchCompanyWorkflow(
           organizationId: input.organizationId,
           taskId: input.taskId,
         });
-        fetched.push({ sourceId: f.sourceId, source: f.source });
+        if (isUsableFetchedSource(f.source)) {
+          fetched.push({ sourceId: f.sourceId, source: f.source });
+        }
       } catch (err) {
         if (isCancellation(err)) throw err;
         // Skip this source; continue with the remaining selected URLs.

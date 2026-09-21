@@ -59,3 +59,7 @@ export async function collectUrlsForFetch(
   }
   return selected;
 }
+
+export function isUsableFetchedSource(source: { text: string }): boolean {
+  return source.text.trim().length > 0;
+}

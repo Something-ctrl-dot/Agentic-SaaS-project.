@@ -20,6 +20,7 @@ import {
   MAX_FETCHED_PAGES,
   MAX_RESULTS_PER_QUERY,
   MAX_COMPANY_NAME_LENGTH,
+  isUsableFetchedSource,
 } from '../workflows/researchCompanyHelpers';
 import { deriveSourceId } from '../activities/fetchPageActivity';
 
@@ -189,6 +190,41 @@ function t14_bounds(): void {
   );
 }
 
+// --- T15: usable source predicate returns true ---
+function t15_usableSource(): void {
+  console.log('[P38] T15: usable source predicate');
+  const pass =
+    isUsableFetchedSource({ text: 'Stripe provides payment infrastructure.' }) === true &&
+    isUsableFetchedSource({ text: 'a' }) === true;
+  record('T15 usable source', pass, 'pass=' + pass);
+}
+
+// --- T16: empty source predicate returns false ---
+function t16_emptySource(): void {
+  console.log('[P38] T16: empty source predicate');
+  const pass =
+    isUsableFetchedSource({ text: '' }) === false &&
+    isUsableFetchedSource({ text: '   ' }) === false &&
+    isUsableFetchedSource({ text: '\n\t  \n' }) === false;
+  record('T16 empty source', pass, 'pass=' + pass);
+}
+
+// --- T17: mixed array preserves only usable entries (structural) ---
+function t17_mixedFilter(): void {
+  console.log('[P38] T17: mixed usable/empty filtering');
+  const candidates = [
+    { sourceId: 's-a', source: { text: 'Stripe provides payment infrastructure.' } },
+    { sourceId: 's-b', source: { text: '' } },
+    { sourceId: 's-c', source: { text: '   \n\t  ' } },
+    { sourceId: 's-d', source: { text: 'Stripe processes payments globally.' } },
+  ];
+  const kept = candidates.filter((c) => isUsableFetchedSource(c.source));
+  const pass =
+    kept.length === 2 &&
+    kept[0].sourceId === 's-a' &&
+    kept[1].sourceId === 's-d';
+  record('T17 mixed filtering', pass, 'kept=' + kept.map((k) => k.sourceId).join(','));
+}
 async function main(): Promise<void> {
   console.log('[P38] Phase 3.8 researchCompanyWorkflow helper tests');
 
@@ -206,6 +242,9 @@ async function main(): Promise<void> {
   t12_sourceIdShape();
   await t13_emptySearch();
   t14_bounds();
+  t15_usableSource();
+  t16_emptySource();
+  t17_mixedFilter();
 
   console.log('');
   console.log('[P38] Results:');
