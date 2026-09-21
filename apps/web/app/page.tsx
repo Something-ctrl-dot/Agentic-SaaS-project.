@@ -82,6 +82,23 @@ export default function Home() {
         <h2>Welcome, {user.fullName || user.email}!</h2>
         <p>You are authenticated.</p>
         <p><strong>Email:</strong> {user.email}</p>
+        <p>
+          <a
+            href="/research"
+            style={{
+              display: 'inline-block',
+              padding: '12px 20px',
+              fontSize: '16px',
+              backgroundColor: '#0070f3',
+              color: 'white',
+              textDecoration: 'none',
+              borderRadius: '5px',
+              marginRight: '8px',
+            }}
+          >
+            Research a Company
+          </a>
+        </p>
         <button
           onClick={handleLogout}
           style={{

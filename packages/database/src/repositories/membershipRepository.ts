@@ -38,3 +38,29 @@ export async function checkProjectOwnership(
     return result.rows.length > 0;
   });
 }
+
+export interface UserOrganization {
+  id: string;
+  name: string;
+  role: MembershipRole;
+}
+
+export async function listUserOrganizations(
+  userId: string
+): Promise<UserOrganization[]> {
+  return withUserContext(userId, async (client) => {
+    const result = await client.query<{
+      id: string;
+      name: string;
+      role: MembershipRole;
+    }>(
+      `SELECT o.id, o.name, m.role
+       FROM app.organization_memberships m
+       INNER JOIN app.organizations o ON o.id = m.organization_id
+       WHERE m.user_id = $1
+       ORDER BY o.name ASC`,
+      [userId]
+    );
+    return result.rows;
+  });
+}
