@@ -325,11 +325,25 @@ export async function findCancellationCandidates(
 export async function findStaleWorkflowCandidates(
   limit: number = 50
 ): Promise<CancellationCandidate[]> {
-  // Phase 3.13: lifecycle convergence.
-  // Returns workflow_runs that are still marked RUNNING in the database
-  // but whose associated task is no longer being actively reconciled by
-  // the cancellation path. The reconciler will describe the Temporal
-  // workflow and converge both projections to the same terminal state.
+  // Phase 3.13 / Phase 3.15: lifecycle convergence.
+  //
+  // Returns workflow_runs whose state may have diverged from Temporal
+  // truth and needs to be re-checked against the authoritative Temporal
+  // workflow state. The reconciler describes the workflow and converges
+  // both projections to the same terminal state.
+  //
+  // Two cases are covered:
+  //   1. wr.status = 'RUNNING'    — Phase 3.13's original case.
+  //   2. wr.status = 'DISPATCH_PENDING' with a task already past
+  //      CREATED/QUEUED — the Phase 3.15 crash window where the
+  //      dispatcher started the workflow but died before writing
+  //      updateWorkflowRunAfterStart. The task then progressed to a
+  //      later status independently, leaving the workflow_run stale.
+  //
+  // A task still in CREATED/QUEUED with wr = DISPATCH_PENDING is a
+  // legitimately pending initial dispatch and is intentionally excluded.
+  // A task in CANCELLED with wr = DISPATCH_PENDING is also excluded:
+  // the workflow was never started, so DISPATCH_PENDING is accurate.
   //
   // The cancellation_requested = FALSE filter deliberately excludes
   // tasks already handled by findCancellationCandidates, so the two
@@ -344,7 +358,13 @@ export async function findStaleWorkflowCandidates(
      FROM app.tasks t
      INNER JOIN app.workflow_runs wr ON wr.task_id = t.id
      WHERE t.cancellation_requested = FALSE
-       AND wr.status = 'RUNNING'
+       AND (
+         wr.status = 'RUNNING'
+         OR (
+           wr.status = 'DISPATCH_PENDING'
+           AND t.status IN ('RUNNING', 'COMPLETED', 'FAILED')
+         )
+       )
      ORDER BY t.updated_at ASC
      LIMIT $1`,
     [limit]
