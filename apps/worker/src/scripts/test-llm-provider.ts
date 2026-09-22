@@ -415,6 +415,62 @@ async function testR(): Promise<void> {
   }
 }
 
+async function testRateLimit(
+  label: string,
+  status: number,
+  retryAfter: string | null,
+  expectedMs: number | undefined
+): Promise<void> {
+  const fake = await startFakeServer((_req, res) => {
+    const headers: Record<string, string> = { 'Content-Type': 'text/plain' };
+    if (retryAfter !== null) headers['Retry-After'] = retryAfter;
+    res.writeHead(status, headers);
+    res.end('rate limited');
+  });
+  try {
+    const provider = new OpenAIProvider({ apiKey: 'sk-test', baseUrl: fake.url, defaultModel: 'fake' });
+    let caught: unknown = null;
+    try {
+      await provider.generate({ prompt: 'irrelevant' });
+    } catch (err) {
+      caught = err;
+    }
+    if (caught instanceof LLMProviderError) {
+      const pass = caught.retryAfterMs === expectedMs;
+      record(label, pass, 'code=' + caught.code + ' retryAfterMs=' + caught.retryAfterMs);
+    } else {
+      record(label, false, 'no throw or wrong type');
+    }
+  } finally {
+    await fake.close();
+  }
+}
+
+async function testS(): Promise<void> {
+  console.log('[LLM] Test S: 429 + Retry-After: 1 -> 5000 (floor)');
+  await testRateLimit('S 429 retry-after=1 (floor)', 429, '1', 5000);
+}
+
+async function testT(): Promise<void> {
+  console.log('[LLM] Test T: 429 + Retry-After: 10 -> 10000');
+  await testRateLimit('T 429 retry-after=10', 429, '10', 10000);
+}
+
+async function testU(): Promise<void> {
+  console.log('[LLM] Test U: 429 + Retry-After: 120 -> 60000 (cap)');
+  await testRateLimit('U 429 retry-after=120 (cap)', 429, '120', 60000);
+}
+
+async function testV(): Promise<void> {
+  console.log('[LLM] Test V: 429 without Retry-After -> undefined');
+  await testRateLimit('V 429 no-retry-after', 429, null, undefined);
+}
+
+async function testW(): Promise<void> {
+  console.log('[LLM] Test W: 500 (non-429) with Retry-After header -> no retryAfterMs');
+  await testRateLimit('W 500 no-retryAfterMs', 500, '10', undefined);
+}
+
 async function main(): Promise<void> {
   console.log('[LLM] Phase 3.1 provider smoke tests');
   await testA();
@@ -435,6 +491,11 @@ async function main(): Promise<void> {
   await testP();
   await testQ();
   await testR();
+  await testS();
+  await testT();
+  await testU();
+  await testV();
+  await testW();
 
   console.log('');
   console.log('[LLM] Results:');

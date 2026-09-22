@@ -149,6 +149,21 @@ export class OpenAIProvider implements LLMProvider {
     if (!res.ok) {
       // Do not surface the Authorization header. Truncate the upstream body.
       const text = await res.text().catch(() => '');
+      if (res.status === 429) {
+        const retryAfterHeader = res.headers.get('retry-after');
+        const retryAfterSeconds = retryAfterHeader
+          ? Number.parseInt(retryAfterHeader, 10)
+          : NaN;
+        const retryAfterMs = Number.isFinite(retryAfterSeconds)
+          ? Math.min(60000, Math.max(5000, retryAfterSeconds * 1000))
+          : undefined;
+        throw new LLMProviderError(
+          'HTTP',
+          `OpenAI returned HTTP ${res.status}: ${text.slice(0, 200)}`,
+          undefined,
+          retryAfterMs
+        );
+      }
       throw new LLMProviderError(
         'HTTP',
         `OpenAI returned HTTP ${res.status}: ${text.slice(0, 200)}`

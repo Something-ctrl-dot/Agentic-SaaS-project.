@@ -35,11 +35,18 @@ export type LLMErrorCode =
 export class LLMProviderError extends Error {
   readonly code: LLMErrorCode;
   readonly cause?: unknown;
+  readonly retryAfterMs?: number;
 
-  constructor(code: LLMErrorCode, message: string, cause?: unknown) {
+  constructor(
+    code: LLMErrorCode,
+    message: string,
+    cause?: unknown,
+    retryAfterMs?: number
+  ) {
     super(message);
     this.name = 'LLMProviderError';
     this.code = code;
     this.cause = cause;
+    this.retryAfterMs = retryAfterMs;
   }
 }

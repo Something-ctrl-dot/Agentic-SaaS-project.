@@ -1,6 +1,7 @@
 import {
   extractClaims,
   ExtractionError,
+  LLMProviderError,
   type ExtractClaimsInput,
   type ExtractClaimsOutput,
 } from '@agentic/ai';
@@ -31,6 +32,19 @@ export async function extractClaimsActivity(
     if (err instanceof ExtractionError) {
       const nonRetryable =
         err.code === 'INVALID_INPUT' || err.code === 'INVALID_OUTPUT';
+      const cause = err.cause;
+      if (
+        cause instanceof LLMProviderError &&
+        typeof cause.retryAfterMs === 'number' &&
+        Number.isFinite(cause.retryAfterMs)
+      ) {
+        throw ApplicationFailure.create({
+          message: err.message,
+          type: 'ExtractionError.' + err.code,
+          nonRetryable,
+          nextRetryDelay: cause.retryAfterMs,
+        });
+      }
       throw new ApplicationFailure(
         err.message,
         'ExtractionError.' + err.code,
