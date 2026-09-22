@@ -6,7 +6,14 @@ import {
   checkProjectOwnership,
   createTaskWithOutbox,
   findWorkflowRunByTaskId,
+  ConcurrencyLimitError,
 } from '@agentic/database';
+import {
+  checkRateLimit,
+  getResearchCreateLimit,
+  getActiveTaskLimit,
+  buildRateLimitedResponse,
+} from '@/lib/rateLimit';
 
 /**
  * POST /api/research/company
@@ -55,6 +62,11 @@ export async function POST(request: Request) {
       return apiError('UNAUTHORIZED', 'Not authenticated.', 401);
     }
 
+    const rl = checkRateLimit(user.id, 'POST /api/research/company', getResearchCreateLimit());
+    if (!rl.allowed) {
+      return buildRateLimitedResponse(rl);
+    }
+
     const body = await request.json().catch(() => ({}));
     const parsed = createResearchCompanySchema.safeParse(body);
 
@@ -90,14 +102,30 @@ export async function POST(request: Request) {
       }
     }
 
-    const { task, created } = await createTaskWithOutbox({
-      organizationId,
-      projectId: projectId ?? null,
-      userId: user.id,
-      idempotencyKey,
-      input: { companyName },
-      workflowKind: 'research_company',
-    });
+    let task;
+    let created;
+    try {
+      const result = await createTaskWithOutbox({
+        organizationId,
+        projectId: projectId ?? null,
+        userId: user.id,
+        idempotencyKey,
+        input: { companyName },
+        workflowKind: 'research_company',
+        activeLimit: getActiveTaskLimit(),
+      });
+      task = result.task;
+      created = result.created;
+    } catch (err) {
+      if (err instanceof ConcurrencyLimitError) {
+        return apiError(
+          'CONCURRENCY_LIMITED',
+          'Too many active tasks for this organization.',
+          429
+        );
+      }
+      throw err;
+    }
 
     const workflowRun = await findWorkflowRunByTaskId(task.id, organizationId);
 

@@ -6,6 +6,11 @@ import {
   findTaskById,
   findWorkflowRunByTaskId,
 } from '@agentic/database';
+import {
+  checkRateLimit,
+  getTaskGetLimit,
+  buildRateLimitedResponse,
+} from '@/lib/rateLimit';
 
 const uuidSchema = z.string().uuid();
 
@@ -19,6 +24,11 @@ export async function GET(
 
     if (authError || !user) {
       return apiError('UNAUTHORIZED', 'Not authenticated.', 401);
+    }
+
+    const rl = checkRateLimit(user.id, 'GET /api/tasks/[id]', getTaskGetLimit());
+    if (!rl.allowed) {
+      return buildRateLimitedResponse(rl);
     }
 
     const idParse = uuidSchema.safeParse(params.id);

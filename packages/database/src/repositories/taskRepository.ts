@@ -31,6 +31,13 @@ export interface CreateTaskInput {
   idempotencyKey: string;
   input?: Record<string, unknown>;
   workflowKind?: WorkflowKind;
+  /**
+   * Phase 3.17: optional per-organization ceiling on concurrently active
+   * tasks (CREATED | QUEUED | RUNNING). When provided, createTaskWithOutbox
+   * enforces it atomically inside the task-creation transaction. When
+   * omitted, existing behavior is preserved (no limit).
+   */
+  activeLimit?: number;
 }
 
 export async function createTask(input: CreateTaskInput): Promise<Task> {
@@ -198,25 +205,84 @@ export interface CreateTaskWithOutboxResult {
   created: boolean;
 }
 
+/**
+ * Phase 3.17: thrown by createTaskWithOutbox when the organization has
+ * reached its configured MAX_ACTIVE_TASKS_PER_ORGANIZATION ceiling.
+ *
+ * Distinguished from generic InputError so the API layer can map it to
+ * HTTP 429 with code CONCURRENCY_LIMITED.
+ */
+export class ConcurrencyLimitError extends Error {
+  readonly code = 'CONCURRENCY_LIMITED';
+  readonly organizationId: string;
+  readonly limit: number;
+
+  constructor(organizationId: string, limit: number) {
+    super('Too many active tasks for this organization.');
+    this.name = 'ConcurrencyLimitError';
+    this.organizationId = organizationId;
+    this.limit = limit;
+  }
+}
+
 export async function createTaskWithOutbox(
   input: CreateTaskInput
 ): Promise<CreateTaskWithOutboxResult> {
   return withTenantContext(input.organizationId, async (client: PoolClient) => {
+    // Phase 3.17: serialize concurrent admissions for this organization.
+    //
+    // A transaction-scoped advisory lock keyed on the organization UUID is
+    // used instead of "SELECT ... FOR UPDATE" on app.organizations. The
+    // FOR UPDATE approach fails silently when the app_user role cannot see
+    // the organization row due to RLS policies that key on app.current_user_id
+    // (which withTenantContext does not set) — a zero-row SELECT ... FOR UPDATE
+    // acquires no lock, and concurrent callers race through the active-count
+    // check.
+    //
+    // pg_advisory_xact_lock is a standard Postgres primitive: it serializes
+    // callers that pass the same key, is scoped to the current transaction,
+    // and is released automatically on COMMIT or ROLLBACK. The lock does not
+    // depend on RLS visibility of any row. Key is the 64-bit extended hash of
+    // the organization's UUID text form.
+    await client.query(
+      'SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))',
+      [input.organizationId]
+    );
+
+    // Idempotency check FIRST: an existing task must be returned even when
+    // the organization is at capacity. Otherwise a valid retry would be
+    // rejected with CONCURRENCY_LIMITED.
+    const existingResult = await client.query<Task>(
+      'SELECT * FROM app.tasks WHERE organization_id = $1 AND idempotency_key = $2',
+      [input.organizationId, input.idempotencyKey]
+    );
+    if (existingResult.rows.length > 0) {
+      return { task: existingResult.rows[0], created: false };
+    }
+
+    // Active-task admission control, if configured.
+    if (input.activeLimit !== undefined) {
+      const countResult = await client.query<{ c: number }>(
+        `SELECT COUNT(*)::int AS c
+         FROM app.tasks
+         WHERE organization_id = $1
+           AND status IN ('CREATED','QUEUED','RUNNING')`,
+        [input.organizationId]
+      );
+      const activeCount = countResult.rows[0]?.c ?? 0;
+      if (activeCount >= input.activeLimit) {
+        throw new ConcurrencyLimitError(input.organizationId, input.activeLimit);
+      }
+    }
+
+    // Race is now impossible: we hold the org row lock and have confirmed
+    // no existing idempotency_key row. The INSERT should always succeed.
     const insertResult = await client.query<Task>(
       `INSERT INTO app.tasks (organization_id, project_id, created_by, idempotency_key, input, workflow_kind)
        VALUES ($1, $2, $3, $4, $5, $6)
-       ON CONFLICT (organization_id, idempotency_key) DO NOTHING
        RETURNING *`,
       [input.organizationId, input.projectId, input.userId, input.idempotencyKey, input.input || null, input.workflowKind ?? 'ping']
     );
-
-    if (insertResult.rows.length === 0) {
-      const existingResult = await client.query<Task>(
-        `SELECT * FROM app.tasks WHERE organization_id = $1 AND idempotency_key = $2`,
-        [input.organizationId, input.idempotencyKey]
-      );
-      return { task: existingResult.rows[0], created: false };
-    }
 
     const task = insertResult.rows[0];
     const workflowId = `task-${task.id}`;

@@ -6,6 +6,11 @@ import {
   findTaskById,
   requestCancellation,
 } from '@agentic/database';
+import {
+  checkRateLimit,
+  getCancelLimit,
+  buildRateLimitedResponse,
+} from '@/lib/rateLimit';
 
 const uuidSchema = z.string().uuid();
 
@@ -23,6 +28,11 @@ export async function POST(
 
     if (authError || !user) {
       return apiError('UNAUTHORIZED', 'Not authenticated.', 401);
+    }
+
+    const rl = checkRateLimit(user.id, 'POST /api/tasks/[id]/cancel', getCancelLimit());
+    if (!rl.allowed) {
+      return buildRateLimitedResponse(rl);
     }
 
     const idParse = uuidSchema.safeParse(params.id);

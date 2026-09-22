@@ -7,6 +7,8 @@ export type ApiErrorCode =
   | 'FORBIDDEN'
   | 'NOT_FOUND'
   | 'CONFLICT'
+  | 'RATE_LIMITED'
+  | 'CONCURRENCY_LIMITED'
   | 'INTERNAL_ERROR';
 
 export function apiError(code: ApiErrorCode, message: string, status = 400) {
