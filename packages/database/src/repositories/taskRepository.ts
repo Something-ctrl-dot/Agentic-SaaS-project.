@@ -321,3 +321,33 @@ export async function findCancellationCandidates(
   );
   return result.rows;
 }
+
+export async function findStaleWorkflowCandidates(
+  limit: number = 50
+): Promise<CancellationCandidate[]> {
+  // Phase 3.13: lifecycle convergence.
+  // Returns workflow_runs that are still marked RUNNING in the database
+  // but whose associated task is no longer being actively reconciled by
+  // the cancellation path. The reconciler will describe the Temporal
+  // workflow and converge both projections to the same terminal state.
+  //
+  // The cancellation_requested = FALSE filter deliberately excludes
+  // tasks already handled by findCancellationCandidates, so the two
+  // queries never return the same row.
+  const result = await dispatcherPool.query<CancellationCandidate>(
+    `SELECT
+       t.id AS task_id,
+       t.organization_id,
+       t.status AS task_status,
+       wr.temporal_workflow_id,
+       wr.status AS workflow_run_status
+     FROM app.tasks t
+     INNER JOIN app.workflow_runs wr ON wr.task_id = t.id
+     WHERE t.cancellation_requested = FALSE
+       AND wr.status = 'RUNNING'
+     ORDER BY t.updated_at ASC
+     LIMIT $1`,
+    [limit]
+  );
+  return result.rows;
+}

@@ -1,6 +1,7 @@
 import { setTimeout as delay } from 'timers/promises';
 import {
   findCancellationCandidates,
+  findStaleWorkflowCandidates,
   transitionTaskStatus,
   updateWorkflowRunStatus,
   type CancellationCandidate,
@@ -141,6 +142,101 @@ export async function processCancellationCandidate(
   return 'noop';
 }
 
+/**
+ * Phase 3.13: lifecycle convergence processor.
+ *
+ * For a workflow_run that is still marked RUNNING in the database, describe
+ * the Temporal workflow and, if it has reached a terminal state, converge
+ * BOTH the task and the workflow_run to the same terminal status.
+ *
+ * This handles the case where the workflow ended (success or failure) but
+ * only the task projection was updated — the workflow_run was left as
+ * RUNNING. The cancellation path is unchanged and separate.
+ */
+export async function processStaleWorkflowCandidate(
+  candidate: CancellationCandidate
+): Promise<ReconcileOutcome> {
+  const { task_id, organization_id, temporal_workflow_id } = candidate;
+
+  let description;
+  try {
+    const client = getTemporalClient();
+    const handle = client.workflow.getHandle(temporal_workflow_id);
+    description = await handle.describe();
+  } catch (err) {
+    const code = grpcCode(err);
+    const message = errorString(err);
+    const isNotFound =
+      code === 5 ||
+      /no rows in result set/i.test(message) ||
+      /workflow not found/i.test(message) ||
+      /not found/i.test(message);
+    if (isNotFound) {
+      log('warn', 'workflow not found for stale candidate; leaving for retry', {
+        taskId: task_id,
+        workflowId: temporal_workflow_id,
+      });
+      return 'not_found';
+    }
+    log('warn', 'temporal describe failed for stale candidate; will retry', {
+      taskId: task_id,
+      workflowId: temporal_workflow_id,
+      code,
+      error: message,
+    });
+    return 'unavailable';
+  }
+
+  const status = description.status.name;
+
+  if (status === 'RUNNING' || status === 'PAUSED') {
+    // Workflow is legitimately still active; nothing to converge yet.
+    return 'noop';
+  }
+
+  // Task CAS is intentionally 'RUNNING' -> terminal. If the task has already
+  // been moved to a terminal state (e.g., markTaskFailed succeeded), the CAS
+  // returns null and does not disturb it. The workflow_run update is
+  // idempotent.
+  if (status === 'COMPLETED') {
+    await transitionTaskStatus(task_id, organization_id, 'RUNNING', 'COMPLETED');
+    await updateWorkflowRunStatus(task_id, organization_id, 'COMPLETED');
+    log('info', 'workflow_run converged to COMPLETED', {
+      taskId: task_id,
+      workflowId: temporal_workflow_id,
+    });
+    return 'completed';
+  }
+
+  if (status === 'CANCELLED') {
+    await transitionTaskStatus(task_id, organization_id, 'RUNNING', 'CANCELLED');
+    await updateWorkflowRunStatus(task_id, organization_id, 'CANCELLED');
+    log('info', 'workflow_run converged to CANCELLED', {
+      taskId: task_id,
+      workflowId: temporal_workflow_id,
+    });
+    return 'cancelled';
+  }
+
+  if (status === 'FAILED' || status === 'TIMED_OUT' || status === 'TERMINATED') {
+    const reason = `temporal workflow ended with status=${status}`;
+    await transitionTaskStatus(task_id, organization_id, 'RUNNING', 'FAILED', reason);
+    await updateWorkflowRunStatus(task_id, organization_id, 'FAILED', reason);
+    log('info', 'workflow_run converged to FAILED', {
+      taskId: task_id,
+      temporalStatus: status,
+      workflowId: temporal_workflow_id,
+    });
+    return 'failed';
+  }
+
+  log('info', 'unhandled temporal status for stale candidate; no-op', {
+    taskId: task_id,
+    temporalStatus: status,
+  });
+  return 'noop';
+}
+
 export async function runCancellationReconciler(signal: AbortSignal): Promise<void> {
   log('info', 'cancellation reconciler starting');
   while (!signal.aborted) {
@@ -154,6 +250,22 @@ export async function runCancellationReconciler(signal: AbortSignal): Promise<vo
             await processCancellationCandidate(c);
           } catch (err) {
             log('error', 'candidate processing error', {
+              taskId: c.task_id,
+              error: errorString(err),
+            });
+          }
+        }
+      }
+
+      const staleCandidates = await findStaleWorkflowCandidates(BATCH_LIMIT);
+      if (staleCandidates.length > 0) {
+        log('info', 'processing stale workflow candidates', { count: staleCandidates.length });
+        for (const c of staleCandidates) {
+          if (signal.aborted) break;
+          try {
+            await processStaleWorkflowCandidate(c);
+          } catch (err) {
+            log('error', 'stale candidate processing error', {
               taskId: c.task_id,
               error: errorString(err),
             });
