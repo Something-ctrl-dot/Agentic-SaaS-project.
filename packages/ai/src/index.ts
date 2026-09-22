@@ -24,7 +24,7 @@ export { SearXNGClient, createWebSearchTool, webSearchInputSchema } from './tool
 export type { SearXNGClientConfig, SearXNGRawResult, WebSearchToolConfig } from './tools/search';
 
 export type { FetchPageInput, FetchPageOutput } from './tools/fetch';
-export { createFetchPageTool, fetchPageInputSchema, BrowserPool } from './tools/fetch';
+export { createFetchPageTool, fetchPageInputSchema, BrowserPool, EgressProxy } from './tools/fetch';
 export type { FetchPageToolConfig, BrowserPoolConfig, UrlValidationResult } from './tools/fetch';
 export {
   validateUrlForFetch,

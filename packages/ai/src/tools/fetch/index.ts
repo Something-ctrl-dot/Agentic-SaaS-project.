@@ -5,6 +5,7 @@ export {
 } from './fetchPageTool';
 export type { FetchPageToolConfig } from './fetchPageTool';
 export { BrowserPool } from './browserPool';
+export { EgressProxy } from './egressProxy';
 export type { BrowserPoolConfig } from './browserPool';
 export {
   validateUrlForFetch,
