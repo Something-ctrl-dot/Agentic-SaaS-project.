@@ -197,11 +197,14 @@ export class OpenAIProvider implements LLMProvider {
     const model = json.model ?? this.defaultModel;
 
     if (!request.schema) {
+      const p1 = json.usage?.prompt_tokens;
+      const c1 = json.usage?.completion_tokens;
       return {
         text: content,
         model,
-        promptTokens: json.usage?.prompt_tokens,
-        completionTokens: json.usage?.completion_tokens,
+        promptTokens: p1,
+        completionTokens: c1,
+        totalTokens: p1 !== undefined && c1 !== undefined ? p1 + c1 : undefined,
         latencyMs,
       };
     }
@@ -229,12 +232,15 @@ export class OpenAIProvider implements LLMProvider {
       );
     }
 
+    const p2 = json.usage?.prompt_tokens;
+    const c2 = json.usage?.completion_tokens;
     return {
       text: content,
       parsed: validated.data,
       model,
-      promptTokens: json.usage?.prompt_tokens,
-      completionTokens: json.usage?.completion_tokens,
+      promptTokens: p2,
+      completionTokens: c2,
+      totalTokens: p2 !== undefined && c2 !== undefined ? p2 + c2 : undefined,
       latencyMs,
     };
   }

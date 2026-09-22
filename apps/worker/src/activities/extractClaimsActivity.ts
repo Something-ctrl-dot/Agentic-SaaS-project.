@@ -30,9 +30,20 @@ export async function extractClaimsActivity(
     return await extractClaims(input, provider);
   } catch (err) {
     if (err instanceof ExtractionError) {
-      const nonRetryable =
-        err.code === 'INVALID_INPUT' || err.code === 'INVALID_OUTPUT';
       const cause = err.cause;
+      const budgetExceeded =
+        cause instanceof LLMProviderError && cause.code === 'BUDGET_EXCEEDED';
+      const nonRetryable =
+        budgetExceeded ||
+        err.code === 'INVALID_INPUT' ||
+        err.code === 'INVALID_OUTPUT';
+      if (budgetExceeded) {
+        throw new ApplicationFailure(
+          err.message,
+          'LLM_BUDGET_EXCEEDED',
+          true
+        );
+      }
       if (
         cause instanceof LLMProviderError &&
         typeof cause.retryAfterMs === 'number' &&

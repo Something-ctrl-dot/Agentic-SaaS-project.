@@ -4,6 +4,7 @@ import {
   OllamaProvider,
   OpenAIProvider,
 } from '@agentic/ai';
+import { UsageRecordingProvider } from './usageProvider';
 
 /**
  * Runtime LLM provider selection.
@@ -83,7 +84,8 @@ let provider: LLMProvider | null = null;
 
 export function getLLMProvider(): LLMProvider {
   if (!provider) {
-    provider = selectLLMProvider(process.env as ProviderEnv);
+    const inner = selectLLMProvider(process.env as ProviderEnv);
+    provider = new UsageRecordingProvider(inner);
   }
   return provider;
 }

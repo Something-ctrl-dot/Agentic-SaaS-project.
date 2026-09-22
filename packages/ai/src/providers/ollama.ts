@@ -112,11 +112,14 @@ export class OllamaProvider implements LLMProvider {
     const latencyMs = Date.now() - start;
 
     if (!request.schema) {
+      const pt = json.prompt_eval_count;
+      const ct = json.eval_count;
       return {
         text: json.response,
         model: json.model,
-        promptTokens: json.prompt_eval_count,
-        completionTokens: json.eval_count,
+        promptTokens: pt,
+        completionTokens: ct,
+        totalTokens: pt !== undefined && ct !== undefined ? pt + ct : undefined,
         latencyMs,
       };
     }
@@ -140,12 +143,15 @@ export class OllamaProvider implements LLMProvider {
       );
     }
 
+    const pt2 = json.prompt_eval_count;
+    const ct2 = json.eval_count;
     return {
       text: json.response,
       parsed: validated.data,
       model: json.model,
-      promptTokens: json.prompt_eval_count,
-      completionTokens: json.eval_count,
+      promptTokens: pt2,
+      completionTokens: ct2,
+      totalTokens: pt2 !== undefined && ct2 !== undefined ? pt2 + ct2 : undefined,
       latencyMs,
     };
   }

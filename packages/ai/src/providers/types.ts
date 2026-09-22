@@ -15,6 +15,7 @@ export interface LLMResponse {
   model: string;
   promptTokens?: number;
   completionTokens?: number;
+  totalTokens?: number;
   latencyMs: number;
 }
 
@@ -30,7 +31,8 @@ export type LLMErrorCode =
   | 'INVALID_RESPONSE'
   | 'INVALID_JSON'
   | 'SCHEMA_VALIDATION'
-  | 'INPUT_TOO_LARGE';
+  | 'INPUT_TOO_LARGE'
+  | 'BUDGET_EXCEEDED';
 
 export class LLMProviderError extends Error {
   readonly code: LLMErrorCode;

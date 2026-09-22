@@ -5,3 +5,4 @@ export * from './repositories/taskRepository';
 export * from './repositories/workflowRepository';
 export * from './repositories/outboxRepository';
 export * from './repositories/membershipRepository';
+export * from './repositories/llmUsageRepository';

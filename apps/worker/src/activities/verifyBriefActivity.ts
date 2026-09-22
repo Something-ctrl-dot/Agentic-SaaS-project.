@@ -1,6 +1,7 @@
 import {
   verifyBrief,
   VerificationError,
+  LLMProviderError,
   type VerifyBriefInput,
   type VerifyBriefOutput,
   type VerifyBriefConfig,
@@ -48,6 +49,16 @@ export async function verifyBriefActivity(
     return await verifyBrief(input, provider, effectiveConfig);
   } catch (err) {
     if (err instanceof VerificationError) {
+      const cause = err.cause;
+      const budgetExceeded =
+        cause instanceof LLMProviderError && cause.code === 'BUDGET_EXCEEDED';
+      if (budgetExceeded) {
+        throw new ApplicationFailure(
+          err.message,
+          'LLM_BUDGET_EXCEEDED',
+          true
+        );
+      }
       const nonRetryable =
         err.code === 'INVALID_INPUT' ||
         err.code === 'INVALID_PROVENANCE' ||
