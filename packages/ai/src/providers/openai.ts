@@ -27,7 +27,7 @@ interface OpenAIChatResponse {
   };
 }
 
-const DEFAULT_BASE_URL = 'https://api.openai.com';
+const DEFAULT_BASE_URL = 'https://api.openai.com/v1';
 const DEFAULT_MODEL = 'gpt-4o-mini';
 const DEFAULT_TIMEOUT_MS = 60_000;
 const DEFAULT_MAX_PROMPT_CHARS = 200_000;
@@ -39,7 +39,7 @@ const DEFAULT_MAX_OUTPUT_TOKENS = 2000;
  * Implements the existing LLMProvider interface so downstream code
  * (extractClaims, synthesizeBrief, verifyBrief) is provider-agnostic.
  *
- * Transport: POST {baseUrl}/v1/chat/completions with
+ * Transport: POST {baseUrl}/chat/completions with
  *   response_format: { type: 'json_object' } when a Zod schema is passed.
  *
  * Error taxonomy mirrors OllamaProvider:
@@ -120,7 +120,7 @@ export class OpenAIProvider implements LLMProvider {
 
     let res: Response;
     try {
-      res = await fetch(`${this.baseUrl}/v1/chat/completions`, {
+      res = await fetch(`${this.baseUrl}/chat/completions`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

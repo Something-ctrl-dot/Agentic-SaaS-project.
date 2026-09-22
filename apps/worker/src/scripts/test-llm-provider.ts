@@ -215,7 +215,7 @@ async function testJ(): Promise<void> {
 async function testK(): Promise<void> {
   console.log('[LLM] Test K: OpenAI adapter happy path with schema');
   const fake = await startFakeServer((req, res) => {
-    if (req.url !== '/v1/chat/completions') { res.writeHead(404); res.end(); return; }
+    if (req.url !== '/chat/completions') { res.writeHead(404); res.end(); return; }
     req.on('data', () => {});
     req.on('end', () => {
       res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -349,6 +349,72 @@ async function testP(): Promise<void> {
   }
 }
 
+async function testQ(): Promise<void> {
+  console.log('[LLM] Test Q: Groq-style base URL -> /openai/v1/chat/completions (no /v1 doubling)');
+  let observedUrl = '';
+  const fake = await startFakeServer((req, res) => {
+    observedUrl = req.url || '';
+    req.on('data', () => {});
+    req.on('end', () => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        model: 'fake-groq',
+        choices: [{ message: { content: JSON.stringify({ ok: true }) } }],
+      }));
+    });
+  });
+  try {
+    const provider = new OpenAIProvider({
+      apiKey: 'sk-test',
+      baseUrl: fake.url + '/openai/v1',
+      defaultModel: 'fake',
+    });
+    const res = await provider.generate({
+      prompt: 'irrelevant',
+      schema: z.object({ ok: z.boolean() }),
+    });
+    const pass = observedUrl === '/openai/v1/chat/completions' && !!res.parsed;
+    record('Q groq-style url', pass, 'observed=' + observedUrl);
+  } catch (err) {
+    record('Q groq-style url', false, 'threw: ' + (err instanceof Error ? err.message : String(err)));
+  } finally {
+    await fake.close();
+  }
+}
+
+async function testR(): Promise<void> {
+  console.log('[LLM] Test R: OpenAI-style base URL -> /v1/chat/completions');
+  let observedUrl = '';
+  const fake = await startFakeServer((req, res) => {
+    observedUrl = req.url || '';
+    req.on('data', () => {});
+    req.on('end', () => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        model: 'fake-openai',
+        choices: [{ message: { content: JSON.stringify({ ok: true }) } }],
+      }));
+    });
+  });
+  try {
+    const provider = new OpenAIProvider({
+      apiKey: 'sk-test',
+      baseUrl: fake.url + '/v1',
+      defaultModel: 'fake',
+    });
+    const res = await provider.generate({
+      prompt: 'irrelevant',
+      schema: z.object({ ok: z.boolean() }),
+    });
+    const pass = observedUrl === '/v1/chat/completions' && !!res.parsed;
+    record('R openai-style url', pass, 'observed=' + observedUrl);
+  } catch (err) {
+    record('R openai-style url', false, 'threw: ' + (err instanceof Error ? err.message : String(err)));
+  } finally {
+    await fake.close();
+  }
+}
+
 async function main(): Promise<void> {
   console.log('[LLM] Phase 3.1 provider smoke tests');
   await testA();
@@ -367,6 +433,8 @@ async function main(): Promise<void> {
   await testN();
   await testO();
   await testP();
+  await testQ();
+  await testR();
 
   console.log('');
   console.log('[LLM] Results:');
