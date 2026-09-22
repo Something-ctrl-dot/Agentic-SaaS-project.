@@ -17,6 +17,7 @@ import {
   collectUrlsForFetch,
   extractSourceChunked,
   isUsableFetchedSource,
+  selectSynthesisBundles,
   validateAndNormalizeCompanyName,
   MAX_RESULTS_PER_QUERY,
 } from './researchCompanyHelpers';
@@ -197,7 +198,24 @@ export async function researchCompanyWorkflow(
       );
     }
 
-    const brief = await synthesizeBriefActivity({ bundles });
+    // Phase 3.12.2: bound synthesis LLM input while keeping the full
+    // extracted claim set available to verification. Selection is
+    // deterministic (even-spaced per source). No claim text is altered;
+    // every retained claim keeps its original id/text/sourceIds.
+    const synthesisBundles = selectSynthesisBundles(bundles);
+    let totalCount = 0;
+    for (const b of bundles) totalCount += b.claims.length;
+    let selectedCount = 0;
+    for (const b of synthesisBundles) selectedCount += b.claims.length;
+    if (selectedCount < totalCount) {
+      console.log(
+        '[P3122] synthesis bounded: ' + selectedCount + '/' + totalCount +
+        ' claims across ' + synthesisBundles.length + ' bundles; ' +
+        'full claim set retained for verification'
+      );
+    }
+
+    const brief = await synthesizeBriefActivity({ bundles: synthesisBundles });
 
     const allClaims = bundles.flatMap((b) => b.claims);
     const allSources = fetched.map((f) => ({

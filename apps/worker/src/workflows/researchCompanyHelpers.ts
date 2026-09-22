@@ -1,5 +1,5 @@
 import { ApplicationFailure } from '@temporalio/common';
-import type { Claim, FetchPageOutput } from '@agentic/ai';
+import type { Claim, ClaimBundle, FetchPageOutput } from '@agentic/ai';
 
 export const MAX_FETCHED_PAGES = 5;
 export const MAX_RESULTS_PER_QUERY = 5;
@@ -154,4 +154,88 @@ export async function extractSourceChunked(
   }
 
   return { claims, chunksAttempted: chunks.length, chunksFailed };
+}
+
+
+// Phase 3.12.2: bounded synthesis input.
+// Must stay <= the schema caps enforced in packages/ai/src/synthesis/synthesize.ts.
+export const SYNTHESIS_MAX_CLAIMS_PER_BUNDLE = 200;
+export const SYNTHESIS_MAX_TOTAL_CLAIMS = 500;
+// Total-character budget for the synthesis prompt's claim section.
+//
+// Derived from the DOWNSTREAM verification prompt budget, not the
+// synthesis prompt budget. After synthesis, verifyBrief() wraps each
+// referenced claim in a ~200-char verification snippet. With Groq's
+// 8k tokens-per-minute free-tier budget (≈32k chars) and the system +
+// schema overhead of the verify call taking ~8k chars, the verify
+// prompt can fit roughly 120 referenced claims.
+//
+// To keep total claims comfortably under that ceiling (with margin for
+// retries and longer claim text), target ~70–80 referenced claims.
+// At ~70 chars per claim in the synthesis input, that is ~5000 chars.
+export const SYNTHESIS_MAX_TOTAL_CHARS = 5000;
+
+/**
+ * Deterministic, evidence-preserving selection of which claims to feed
+ * into synthesis.
+ *
+ * Preserves the original Claim object (id, text, sourceIds) of every
+ * retained claim. Never fabricates, never alters claim text, never
+ * drops claims from verification — the caller keeps the full set for the
+ * verifier and passes only the returned subset to synthesizeBrief.
+ *
+ * Bounds the synthesis prompt on TWO dimensions:
+ *   1. Claim count (per-bundle cap + total cap)
+ *   2. Total character length of the claim section
+ *
+ * Count bounds alone are insufficient: 500 short claims fit in the model
+ * context while 500 long claims can exceed the provider's token budget.
+ *
+ * Policy: even-spaced sampling per source, then proportional shrinkage if
+ * the character budget is exceeded.
+ */
+export function selectSynthesisBundles(
+  bundles: ClaimBundle[],
+  maxPerBundle: number = SYNTHESIS_MAX_CLAIMS_PER_BUNDLE,
+  maxTotal: number = SYNTHESIS_MAX_TOTAL_CLAIMS,
+  maxTotalChars: number = SYNTHESIS_MAX_TOTAL_CHARS
+): ClaimBundle[] {
+  if (bundles.length === 0) return [];
+  const numBundles = bundles.length;
+  const fairShare = Math.floor(maxTotal / numBundles);
+  const capPerBundle = Math.max(1, Math.min(maxPerBundle, fairShare));
+
+  function evenSpaced(b: ClaimBundle, cap: number): ClaimBundle {
+    if (b.claims.length <= cap) {
+      return { sourceId: b.sourceId, claims: b.claims };
+    }
+    const selected: Claim[] = [];
+    for (let i = 0; i < cap; i++) {
+      const idx = Math.floor((i * b.claims.length) / cap);
+      selected.push(b.claims[idx]);
+    }
+    return { sourceId: b.sourceId, claims: selected };
+  }
+
+  // Estimate per-claim overhead: "  - id: <id>\n    text: <text>\n"
+  function estimateChars(c: Claim): number {
+    return c.id.length + c.text.length + 12;
+  }
+
+  const firstPass = bundles.map((b) => evenSpaced(b, capPerBundle));
+  let totalChars = 0;
+  for (const b of firstPass) {
+    for (const c of b.claims) totalChars += estimateChars(c);
+  }
+  if (totalChars <= maxTotalChars) return firstPass;
+
+  // Shrink proportionally to fit the character budget.
+  const ratio = maxTotalChars / totalChars;
+  const secondPass: ClaimBundle[] = [];
+  for (let i = 0; i < bundles.length; i++) {
+    const firstPassCount = firstPass[i].claims.length;
+    const shrunkCap = Math.max(1, Math.floor(firstPassCount * ratio));
+    secondPass.push(evenSpaced(bundles[i], shrunkCap));
+  }
+  return secondPass;
 }

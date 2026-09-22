@@ -23,9 +23,10 @@ import {
   isUsableFetchedSource,
   chunkSourceText,
   extractSourceChunked,
+  selectSynthesisBundles,
 } from '../workflows/researchCompanyHelpers';
 import { deriveSourceId } from '../activities/fetchPageActivity';
-import type { Claim, FetchPageOutput } from '@agentic/ai';
+import type { Claim, ClaimBundle, FetchPageOutput } from '@agentic/ai';
 
 interface Result {
   name: string;
@@ -391,6 +392,119 @@ function t29_defaultChunkSize(): void {
   record('T29 default chunk size', pass, 'short=' + shortChunks.length + ' long=' + longChunks.length);
 }
 
+function makeSynthesisBundle(sourceId: string, count: number): ClaimBundle {
+  const claims: Claim[] = [];
+  for (let i = 0; i < count; i++) {
+    claims.push({
+      id: sourceId + '-c-' + i,
+      text: 'claim text ' + i,
+      sourceIds: [sourceId],
+    });
+  }
+  return { sourceId, claims };
+}
+
+// --- T30: small bundle unchanged ---
+function t30_synthesisBundlesSmall(): void {
+  console.log('[P38] T30: small bundle unchanged');
+  const b = makeSynthesisBundle('s-1', 100);
+  const out = selectSynthesisBundles([b], 200, 500);
+  const pass = out.length === 1 && out[0].claims.length === 100;
+  record('T30 small bundle unchanged', pass, 'in=100 out=' + out[0].claims.length);
+}
+
+// --- T31: large bundle bounded to cap ---
+function t31_synthesisBundlesLarge(): void {
+  console.log('[P38] T31: large bundle bounded to cap');
+  // Isolate count-cap behavior by passing an effectively unlimited
+  // character budget (char limit is exercised separately in T35).
+  const b = makeSynthesisBundle('s-1', 400);
+  const out = selectSynthesisBundles([b], 200, 500, Number.MAX_SAFE_INTEGER);
+  const pass = out.length === 1 && out[0].claims.length === 200;
+  record('T31 large bundle bounded', pass, 'in=400 out=' + out[0].claims.length);
+}
+
+// --- T32: even-spacing preserves first and last coverage ---
+function t32_synthesisBundlesEvenSpacing(): void {
+  console.log('[P38] T32: even-spacing preserves coverage');
+  const b = makeSynthesisBundle('s-1', 400);
+  const out = selectSynthesisBundles([b], 200, 500, Number.MAX_SAFE_INTEGER);
+  const ids = out[0].claims.map((c) => c.id);
+  const pass = ids[0] === 's-1-c-0' && ids[ids.length - 1] === 's-1-c-398';
+  record('T32 even spacing', pass, 'first=' + ids[0] + ' last=' + ids[ids.length - 1]);
+}
+
+// --- T33: fair share across 5 bundles ---
+function t33_synthesisBundlesFairShare(): void {
+  console.log('[P38] T33: fair-share across bundles');
+  // Isolate count-based behavior by passing an effectively unlimited
+  // character budget (char limit is exercised separately in T35).
+  const bundles = ['s-1', 's-2', 's-3', 's-4', 's-5'].map((sid) => makeSynthesisBundle(sid, 300));
+  const out = selectSynthesisBundles(bundles, 200, 500, Number.MAX_SAFE_INTEGER);
+  let total = 0;
+  for (const b of out) total += b.claims.length;
+  const pass = out.length === 5 && total === 500 && out.every((b) => b.claims.length === 100);
+  record('T33 fair share', pass, 'total=' + total + ' perBundle=' + out.map((b) => b.claims.length).join(','));
+}
+
+// --- T34: under total cap remains unchanged ---
+function t34_synthesisBundlesUnderCap(): void {
+  console.log('[P38] T34: under total cap unchanged');
+  // Isolate count-based behavior: char budget is exercised in T35.
+  const bundles = ['s-1', 's-2', 's-3', 's-4', 's-5'].map((sid) => makeSynthesisBundle(sid, 50));
+  const out = selectSynthesisBundles(bundles, 200, 500, Number.MAX_SAFE_INTEGER);
+  let total = 0;
+  for (const b of out) total += b.claims.length;
+  const pass = out.length === 5 && total === 250;
+  record('T34 under cap unchanged', pass, 'total=' + total);
+}
+
+// --- T35: character budget shrinks a very wide bundle ---
+function t35_synthesisCharBudget(): void {
+  console.log('[P38] T35: character budget enforced');
+  // 3 bundles x 300 claims x ~120 chars text = ~108k chars total.
+  // count cap would allow 500 claims; char budget should force far fewer.
+  const bundles: ClaimBundle[] = ['s-a', 's-b', 's-c'].map((sid) => {
+    const claims: Claim[] = [];
+    for (let i = 0; i < 300; i++) {
+      claims.push({
+        id: sid + '-c-' + i,
+        text: 'Acme Corporation disclosed fact number ' + i + ' about its operations and financial position in the annual report.',
+        sourceIds: [sid],
+      });
+    }
+    return { sourceId: sid, claims };
+  });
+  const out = selectSynthesisBundles(bundles);
+  let totalChars = 0;
+  let totalClaims = 0;
+  for (const b of out) {
+    for (const c of b.claims) {
+      totalChars += c.id.length + c.text.length + 12;
+      totalClaims++;
+    }
+  }
+  const pass = totalChars <= 10000 && totalClaims < 500;
+  record('T35 char budget', pass, 'claims=' + totalClaims + ' chars=' + totalChars);
+}
+
+// --- T36: char budget does not shrink small bundles ---
+function t36_synthesisCharBudgetNoop(): void {
+  console.log('[P38] T36: char budget no-op for small sets');
+  const bundles: ClaimBundle[] = ['s-1', 's-2'].map((sid) => {
+    const claims: Claim[] = [];
+    for (let i = 0; i < 30; i++) {
+      claims.push({ id: sid + '-c-' + i, text: 'short claim ' + i, sourceIds: [sid] });
+    }
+    return { sourceId: sid, claims };
+  });
+  const out = selectSynthesisBundles(bundles);
+  let total = 0;
+  for (const b of out) total += b.claims.length;
+  const pass = total === 60;
+  record('T36 char budget no-op', pass, 'total=' + total);
+}
+
 async function main(): Promise<void> {
   console.log('[P38] Phase 3.8 researchCompanyWorkflow helper tests');
 
@@ -423,6 +537,13 @@ async function main(): Promise<void> {
   await t27_sourceIdPreserved();
   await t28_failedChunk();
   t29_defaultChunkSize();
+  t30_synthesisBundlesSmall();
+  t31_synthesisBundlesLarge();
+  t32_synthesisBundlesEvenSpacing();
+  t33_synthesisBundlesFairShare();
+  t34_synthesisBundlesUnderCap();
+  t35_synthesisCharBudget();
+  t36_synthesisCharBudgetNoop();
 
   console.log('');
   console.log('[P38] Results:');
