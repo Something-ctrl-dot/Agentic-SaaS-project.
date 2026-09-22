@@ -21,8 +21,11 @@ import {
   MAX_RESULTS_PER_QUERY,
   MAX_COMPANY_NAME_LENGTH,
   isUsableFetchedSource,
+  chunkSourceText,
+  extractSourceChunked,
 } from '../workflows/researchCompanyHelpers';
 import { deriveSourceId } from '../activities/fetchPageActivity';
+import type { Claim, FetchPageOutput } from '@agentic/ai';
 
 interface Result {
   name: string;
@@ -225,6 +228,169 @@ function t17_mixedFilter(): void {
     kept[1].sourceId === 's-d';
   record('T17 mixed filtering', pass, 'kept=' + kept.map((k) => k.sourceId).join(','));
 }
+// --- T18: short text -> exactly one identical chunk ---
+function t18_shortText(): void {
+  console.log('[P38] T18: short text -> 1 chunk');
+  const t = 'Stripe provides payment infrastructure.';
+  const chunks = chunkSourceText(t);
+  const pass = chunks.length === 1 && chunks[0] === t;
+  record('T18 short text', pass, 'count=' + chunks.length);
+}
+
+// --- T19: long text -> multiple ordered chunks ---
+function t19_longText(): void {
+  console.log('[P38] T19: long text -> multiple chunks');
+  const t = 'abcdefghij'.repeat(2000);
+  const chunks = chunkSourceText(t, 5000, 300);
+  const pass = chunks.length > 1 && chunks.join('').length >= t.length;
+  record('T19 long text', pass, 'count=' + chunks.length);
+}
+
+// --- T20: every chunk <= maxChars ---
+function t20_maxChunkSize(): void {
+  console.log('[P38] T20: every chunk <= maxChars');
+  const t = 'x'.repeat(12345);
+  const chunks = chunkSourceText(t, 5000, 300);
+  const pass = chunks.every((c) => c.length <= 5000);
+  record('T20 max chunk size', pass, 'maxLen=' + Math.max(...chunks.map((c) => c.length)));
+}
+
+// --- T21: paragraph boundaries preferred ---
+function t21_paragraphBoundary(): void {
+  console.log('[P38] T21: paragraph boundaries preferred');
+  const para1 = 'a'.repeat(3000);
+  const para2 = 'b'.repeat(3000);
+  const t = para1 + '\n\n' + para2;
+  const chunks = chunkSourceText(t, 5000, 0);
+  const pass = chunks.length >= 2 && chunks[0].endsWith('\n\n') && chunks[0].length <= 5000;
+  record('T21 paragraph boundary', pass, 'firstEndsWith=' + JSON.stringify(chunks[0]?.slice(-4)));
+}
+
+// --- T22: deterministic output ---
+function t22_deterministic(): void {
+  console.log('[P38] T22: deterministic');
+  const t = 'Stripe provides payments. '.repeat(500);
+  const a = chunkSourceText(t, 5000, 300);
+  const b = chunkSourceText(t, 5000, 300);
+  const pass = a.length === b.length && a.every((c, i) => c === b[i]);
+  record('T22 deterministic', pass, 'count=' + a.length);
+}
+
+// --- T23: complete coverage with overlap=0 ---
+function t23_coverage(): void {
+  console.log('[P38] T23: complete coverage (overlap=0)');
+  const t = 'The quick brown fox jumps over the lazy dog. '.repeat(300);
+  const chunks = chunkSourceText(t, 4000, 0);
+  const reconstructed = chunks.join('');
+  const pass = reconstructed === t && chunks.every((c) => c.length <= 4000);
+  record('T23 coverage', pass, 'origLen=' + t.length + ' reconstructedLen=' + reconstructed.length);
+}
+
+// --- T24: overlap bounded + deterministic ---
+function t24_boundedOverlap(): void {
+  console.log('[P38] T24: bounded overlap');
+  const t = 'abcdefghijklmnop'.repeat(1000);
+  const chunks = chunkSourceText(t, 5000, 300);
+  const pass = chunks.length > 1 && chunks.length < t.length;
+  record('T24 bounded overlap', pass, 'count=' + chunks.length + ' len=' + t.length);
+}
+
+// --- T25: empty/whitespace -> no chunks ---
+function t25_empty(): void {
+  console.log('[P38] T25: empty text -> no chunks');
+  const pass =
+    chunkSourceText('').length === 0 &&
+    chunkSourceText('   ').length === 0 &&
+    chunkSourceText('\n\t  \n').length === 0;
+  record('T25 empty', pass, 'pass=' + pass);
+}
+
+// --- T26: duplicate claim IDs across chunks dedupe deterministically ---
+async function t26_dedupe(): Promise<void> {
+  console.log('[P38] T26: chunk claim dedup');
+  const source: FetchPageOutput = {
+    url: 'https://example.com/x',
+    finalUrl: 'https://example.com/x',
+    title: 't',
+    text: 'a'.repeat(10000),
+    httpStatus: 200,
+    contentHash: 'h',
+    retrievedAt: '2026-09-21T00:00:00Z',
+  };
+  const dupClaim: Claim = { id: 'dup-1', text: 'same claim', sourceIds: ['src-1'] };
+  let callCount = 0;
+  const callExtract = async (_input: { sourceId: string; source: FetchPageOutput }) => {
+    callCount++;
+    return { claims: [dupClaim] };
+  };
+  const result = await extractSourceChunked(source, 'src-1', callExtract, () => false);
+  const pass = result.chunksAttempted > 1 && result.claims.length === 1 && result.claims[0].id === 'dup-1';
+  record('T26 chunk dedup', pass, 'chunks=' + result.chunksAttempted + ' calls=' + callCount + ' claims=' + result.claims.length);
+}
+
+// --- T27: retained claims preserve original sourceId ---
+async function t27_sourceIdPreserved(): Promise<void> {
+  console.log('[P38] T27: sourceId preserved');
+  const source: FetchPageOutput = {
+    url: 'https://example.com/y',
+    finalUrl: 'https://example.com/y',
+    title: 't',
+    text: 'b'.repeat(8000),
+    httpStatus: 200,
+    contentHash: 'h2',
+    retrievedAt: '2026-09-21T00:00:00Z',
+  };
+  let n = 0;
+  const callExtract = async (_input: { sourceId: string; source: FetchPageOutput }) => {
+    n++;
+    return { claims: [{ id: 'c-' + n, text: 'claim ' + n, sourceIds: ['src-original'] }] };
+  };
+  const result = await extractSourceChunked(source, 'src-original', callExtract, () => false);
+  const pass =
+    result.claims.length > 1 &&
+    result.claims.every((c) => c.sourceIds.length === 1 && c.sourceIds[0] === 'src-original');
+  record('T27 sourceId preserved', pass, 'claims=' + result.claims.length);
+}
+
+// --- T28: failed chunk is not silently swallowed ---
+async function t28_failedChunk(): Promise<void> {
+  console.log('[P38] T28: chunk failure semantics');
+  const source: FetchPageOutput = {
+    url: 'https://example.com/z',
+    finalUrl: 'https://example.com/z',
+    title: 't',
+    text: 'c'.repeat(10000),
+    httpStatus: 200,
+    contentHash: 'h3',
+    retrievedAt: '2026-09-21T00:00:00Z',
+  };
+  let call = 0;
+  const callExtract = async (_input: { sourceId: string; source: FetchPageOutput }) => {
+    call++;
+    if (call === 1) throw new Error('simulated chunk failure');
+    return { claims: [{ id: 'ok-' + call, text: 'from chunk ' + call, sourceIds: ['s'] }] };
+  };
+  const result = await extractSourceChunked(source, 's', callExtract, () => false);
+  const pass =
+    result.chunksAttempted > 1 &&
+    result.chunksFailed === 1 &&
+    result.claims.length === result.chunksAttempted - 1;
+  record('T28 chunk failure', pass, 'attempted=' + result.chunksAttempted + ' failed=' + result.chunksFailed + ' claims=' + result.claims.length);
+}
+
+// --- T29: default chunk size is 1000 (production default) ---
+function t29_defaultChunkSize(): void {
+  console.log('[P38] T29: default chunk size is 1000');
+  // At default 1000: 1000-char text -> 1 chunk; 1100-char text -> >1 chunk.
+  // This test is default-sensitive: it asserts the effective default.
+  const short = 'a'.repeat(1000);
+  const long = 'b'.repeat(1100);
+  const shortChunks = chunkSourceText(short);
+  const longChunks = chunkSourceText(long);
+  const pass = shortChunks.length === 1 && longChunks.length > 1;
+  record('T29 default chunk size', pass, 'short=' + shortChunks.length + ' long=' + longChunks.length);
+}
+
 async function main(): Promise<void> {
   console.log('[P38] Phase 3.8 researchCompanyWorkflow helper tests');
 
@@ -245,6 +411,18 @@ async function main(): Promise<void> {
   t15_usableSource();
   t16_emptySource();
   t17_mixedFilter();
+  t18_shortText();
+  t19_longText();
+  t20_maxChunkSize();
+  t21_paragraphBoundary();
+  t22_deterministic();
+  t23_coverage();
+  t24_boundedOverlap();
+  t25_empty();
+  await t26_dedupe();
+  await t27_sourceIdPreserved();
+  await t28_failedChunk();
+  t29_defaultChunkSize();
 
   console.log('');
   console.log('[P38] Results:');

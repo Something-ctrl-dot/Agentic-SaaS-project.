@@ -15,6 +15,7 @@ import type {
 import {
   buildSearchQueries,
   collectUrlsForFetch,
+  extractSourceChunked,
   isUsableFetchedSource,
   validateAndNormalizeCompanyName,
   MAX_RESULTS_PER_QUERY,
@@ -168,12 +169,24 @@ export async function researchCompanyWorkflow(
 
     const bundles: ClaimBundle[] = [];
     for (const f of fetched) {
-      const out = await extractClaimsActivity({
-        sourceId: f.sourceId,
-        source: f.source,
-      });
-      if (out.claims.length > 0) {
-        bundles.push({ sourceId: f.sourceId, claims: out.claims });
+      const result = await extractSourceChunked(
+        f.source,
+        f.sourceId,
+        async (chunkInput) => extractClaimsActivity(chunkInput),
+        isCancellation
+      );
+      if (result.chunksFailed > 0) {
+        // Chunk-level failure: skip the failed chunk's claims but keep the
+        // source's successful chunks. Never fabricate. Never silently mark
+        // the whole source as extracted when a chunk permanently failed.
+        console.log(
+          '[P382] source ' + f.sourceId + ' extracted ' + result.claims.length +
+          ' claims; ' + result.chunksFailed + '/' + result.chunksAttempted +
+          ' chunks failed'
+        );
+      }
+      if (result.claims.length > 0) {
+        bundles.push({ sourceId: f.sourceId, claims: result.claims });
       }
     }
 

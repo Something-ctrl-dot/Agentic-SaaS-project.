@@ -1,4 +1,5 @@
 import { ApplicationFailure } from '@temporalio/common';
+import type { Claim, FetchPageOutput } from '@agentic/ai';
 
 export const MAX_FETCHED_PAGES = 5;
 export const MAX_RESULTS_PER_QUERY = 5;
@@ -62,4 +63,95 @@ export async function collectUrlsForFetch(
 
 export function isUsableFetchedSource(source: { text: string }): boolean {
   return source.text.trim().length > 0;
+}
+
+
+export function chunkSourceText(
+  text: string,
+  maxChars: number = 1000,
+  overlapChars: number = 300
+): string[] {
+  if (text.trim().length === 0) return [];
+
+  const effectiveMax = Math.max(1, Math.floor(maxChars));
+  if (text.length <= effectiveMax) return [text];
+
+  const cappedOverlap = Math.max(0, Math.floor(overlapChars));
+  const effectiveOverlap = cappedOverlap >= effectiveMax
+    ? 0
+    : Math.min(cappedOverlap, Math.floor(effectiveMax / 2) - 1);
+
+  const chunks: string[] = [];
+  let cur = 0;
+  while (cur < text.length) {
+    const rawEnd = Math.min(cur + effectiveMax, text.length);
+    let end = rawEnd;
+
+    if (rawEnd < text.length && effectiveMax >= 2) {
+      const minEnd = cur + Math.max(1, Math.floor(effectiveMax / 2));
+      end = findPreferredBoundary(text, minEnd, rawEnd);
+    }
+
+    chunks.push(text.slice(cur, end));
+    if (end >= text.length) break;
+
+    const nextCur = end - effectiveOverlap;
+    cur = nextCur > cur ? nextCur : cur + 1;
+  }
+  return chunks;
+}
+
+function findPreferredBoundary(text: string, minEnd: number, maxEnd: number): number {
+  const paraIdx = text.lastIndexOf('\n\n', maxEnd);
+  if (paraIdx >= minEnd && paraIdx + 2 <= maxEnd) return paraIdx + 2;
+
+  for (let i = maxEnd - 1; i >= minEnd; i--) {
+    const c = text[i];
+    if ((c === '.' || c === '!' || c === '?') && i + 1 < text.length && /\s/.test(text[i + 1])) {
+      return i + 1;
+    }
+  }
+
+  for (let i = maxEnd - 1; i >= minEnd; i--) {
+    if (/\s/.test(text[i])) return i + 1;
+  }
+
+  return maxEnd;
+}
+
+export interface SourceExtractionResult {
+  claims: Claim[];
+  chunksAttempted: number;
+  chunksFailed: number;
+}
+
+export async function extractSourceChunked(
+  source: FetchPageOutput,
+  sourceId: string,
+  callExtract: (input: { sourceId: string; source: FetchPageOutput }) => Promise<{ claims: Claim[] }>,
+  shouldRethrow: (err: unknown) => boolean
+): Promise<SourceExtractionResult> {
+  const chunks = chunkSourceText(source.text);
+  const seenClaimIds = new Set<string>();
+  const claims: Claim[] = [];
+  let chunksFailed = 0;
+
+  for (const chunkText of chunks) {
+    try {
+      const out = await callExtract({
+        sourceId,
+        source: { ...source, text: chunkText },
+      });
+      for (const c of out.claims) {
+        if (seenClaimIds.has(c.id)) continue;
+        seenClaimIds.add(c.id);
+        claims.push(c);
+      }
+    } catch (err) {
+      if (shouldRethrow(err)) throw err;
+      chunksFailed += 1;
+    }
+  }
+
+  return { claims, chunksAttempted: chunks.length, chunksFailed };
 }
