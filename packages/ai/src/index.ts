@@ -7,6 +7,8 @@ export type {
 export { LLMProviderError } from './providers/types';
 export { OllamaProvider } from './providers/ollama';
 export type { OllamaProviderConfig } from './providers/ollama';
+export { OpenAIProvider } from './providers/openai';
+export type { OpenAIProviderConfig } from './providers/openai';
 
 export type {
   ToolDefinition,

@@ -9,9 +9,11 @@ import http from 'http';
 import { z } from 'zod';
 import {
   OllamaProvider,
+  OpenAIProvider,
   LLMProviderError,
 } from '@agentic/ai';
-import { getLLMProvider } from '../ai/client';
+import { ApplicationFailure } from '@temporalio/common';
+import { getLLMProvider, selectLLMProvider } from '../ai/client';
 
 interface Result {
   name: string;
@@ -136,12 +138,235 @@ async function testD(): Promise<void> {
   }
 }
 
+async function testE(): Promise<void> {
+  console.log('[LLM] Test E: default provider (no LLM_PROVIDER) is ollama');
+  try {
+    const provider = selectLLMProvider({});
+    const pass = provider instanceof OllamaProvider && provider.name === 'ollama';
+    record('E default provider ollama', pass, 'name=' + provider.name);
+  } catch (err) {
+    record('E default provider ollama', false, 'threw: ' + (err instanceof Error ? err.message : String(err)));
+  }
+}
+
+async function testF(): Promise<void> {
+  console.log('[LLM] Test F: LLM_PROVIDER=ollama selects Ollama');
+  try {
+    const provider = selectLLMProvider({ LLM_PROVIDER: 'ollama' });
+    const pass = provider instanceof OllamaProvider && !(provider instanceof OpenAIProvider);
+    record('F explicit ollama', pass, 'name=' + provider.name);
+  } catch (err) {
+    record('F explicit ollama', false, 'threw: ' + (err instanceof Error ? err.message : String(err)));
+  }
+}
+
+async function testG(): Promise<void> {
+  console.log('[LLM] Test G: LLM_PROVIDER=openai with key selects OpenAI');
+  try {
+    const provider = selectLLMProvider({ LLM_PROVIDER: 'openai', OPENAI_API_KEY: 'sk-test-abc' });
+    const pass = provider instanceof OpenAIProvider && provider.name === 'openai';
+    record('G explicit openai', pass, 'name=' + provider.name);
+  } catch (err) {
+    record('G explicit openai', false, 'threw: ' + (err instanceof Error ? err.message : String(err)));
+  }
+}
+
+async function testH(): Promise<void> {
+  console.log('[LLM] Test H: LLM_PROVIDER=openai without key fails clearly (non-retryable)');
+  try {
+    selectLLMProvider({ LLM_PROVIDER: 'openai' });
+    record('H missing key rejected', false, 'expected throw, got success');
+  } catch (err) {
+    const isAf = err instanceof ApplicationFailure;
+    const msg = err instanceof Error ? err.message : String(err);
+    const mentionsVar = msg.includes('OPENAI_API_KEY');
+    const nonRetryable = isAf && (err as ApplicationFailure).nonRetryable === true;
+    const pass = isAf && mentionsVar && nonRetryable;
+    record('H missing key rejected', pass, 'isAf=' + isAf + ' mentionsVar=' + mentionsVar + ' nonRetryable=' + nonRetryable);
+  }
+}
+
+async function testI(): Promise<void> {
+  console.log('[LLM] Test I: unsupported provider fails fast (no silent fallback)');
+  try {
+    selectLLMProvider({ LLM_PROVIDER: 'anthropic' });
+    record('I unsupported provider', false, 'expected throw, got success');
+  } catch (err) {
+    const isAf = err instanceof ApplicationFailure;
+    const msg = err instanceof Error ? err.message : String(err);
+    const mentionsUnsupported = msg.includes('anthropic') && msg.includes('Unsupported');
+    const pass = isAf && mentionsUnsupported;
+    record('I unsupported provider', pass, 'isAf=' + isAf + ' msg="' + msg.slice(0, 80) + '"');
+  }
+}
+
+async function testJ(): Promise<void> {
+  console.log('[LLM] Test J: LLM_PROVIDER is case/whitespace tolerant');
+  try {
+    const p1 = selectLLMProvider({ LLM_PROVIDER: '  OLLAMA  ' });
+    const p2 = selectLLMProvider({ LLM_PROVIDER: 'OLLAMA' });
+    const pass = p1 instanceof OllamaProvider && p2 instanceof OllamaProvider;
+    record('J case tolerance', pass, 'p1=' + p1.name + ' p2=' + p2.name);
+  } catch (err) {
+    record('J case tolerance', false, 'threw: ' + (err instanceof Error ? err.message : String(err)));
+  }
+}
+
+async function testK(): Promise<void> {
+  console.log('[LLM] Test K: OpenAI adapter happy path with schema');
+  const fake = await startFakeServer((req, res) => {
+    if (req.url !== '/v1/chat/completions') { res.writeHead(404); res.end(); return; }
+    req.on('data', () => {});
+    req.on('end', () => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        model: 'fake-openai',
+        choices: [{ message: { content: JSON.stringify({ company: 'Anthropic', industry: 'AI' }) }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 10, completion_tokens: 5 },
+      }));
+    });
+  });
+  try {
+    const provider = new OpenAIProvider({ apiKey: 'sk-test-abc', baseUrl: fake.url, defaultModel: 'fake' });
+    const schema = z.object({ company: z.string(), industry: z.string() });
+    const res = await provider.generate({ prompt: 'irrelevant', schema });
+    const parsed = res.parsed as z.infer<typeof schema>;
+    const pass = parsed.company === 'Anthropic' && parsed.industry === 'AI' && res.model === 'fake-openai';
+    record('K openai happy path', pass, 'parsed=' + JSON.stringify(res.parsed));
+  } catch (err) {
+    record('K openai happy path', false, 'threw: ' + (err instanceof Error ? err.message : String(err)));
+  } finally {
+    await fake.close();
+  }
+}
+
+async function testL(): Promise<void> {
+  console.log('[LLM] Test L: OpenAI adapter HTTP error maps to HTTP');
+  const fake = await startFakeServer((_req, res) => {
+    res.writeHead(500, { 'Content-Type': 'text/plain' });
+    res.end('internal error');
+  });
+  try {
+    const provider = new OpenAIProvider({ apiKey: 'sk-test-abc', baseUrl: fake.url, defaultModel: 'fake' });
+    let threwCode: string | null = null;
+    try {
+      await provider.generate({ prompt: 'irrelevant' });
+    } catch (err) {
+      if (err instanceof LLMProviderError) threwCode = err.code;
+    }
+    record('L openai HTTP error', threwCode === 'HTTP', 'code=' + threwCode);
+  } finally {
+    await fake.close();
+  }
+}
+
+async function testM(): Promise<void> {
+  console.log('[LLM] Test M: OpenAI adapter timeout maps to TIMEOUT');
+  const fake = await startFakeServer((_req, res) => {
+    setTimeout(() => { try { res.writeHead(200); res.end('{}'); } catch (e) {} }, 2000);
+  });
+  try {
+    const provider = new OpenAIProvider({ apiKey: 'sk-test-abc', baseUrl: fake.url, defaultModel: 'fake', defaultTimeoutMs: 200 });
+    let threwCode: string | null = null;
+    try {
+      await provider.generate({ prompt: 'irrelevant' });
+    } catch (err) {
+      if (err instanceof LLMProviderError) threwCode = err.code;
+    }
+    record('M openai timeout', threwCode === 'TIMEOUT', 'code=' + threwCode);
+  } finally {
+    await fake.close();
+  }
+}
+
+async function testN(): Promise<void> {
+  console.log('[LLM] Test N: OpenAI adapter schema failure retries exactly once');
+  let callCount = 0;
+  const fake = await startFakeServer((_req, res) => {
+    callCount += 1;
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({
+      model: 'fake',
+      choices: [{ message: { content: JSON.stringify({ wrong_field: 'value' }) } }],
+    }));
+  });
+  try {
+    const provider = new OpenAIProvider({ apiKey: 'sk-test-abc', baseUrl: fake.url, defaultModel: 'fake' });
+    const schema = z.object({ company: z.string() });
+    let threwCode: string | null = null;
+    try {
+      await provider.generate({ prompt: 'irrelevant', schema });
+    } catch (err) {
+      if (err instanceof LLMProviderError) threwCode = err.code;
+    }
+    const pass = callCount === 2 && threwCode === 'SCHEMA_VALIDATION';
+    record('N openai schema retry', pass, 'calls=' + callCount + ' code=' + threwCode);
+  } finally {
+    await fake.close();
+  }
+}
+
+async function testO(): Promise<void> {
+  console.log('[LLM] Test O: API key never appears in thrown error messages');
+  const SECRET = 'sk-super-secret-do-not-leak-abc123';
+  const fake = await startFakeServer((_req, res) => {
+    res.writeHead(500, { 'Content-Type': 'text/plain' });
+    res.end('backend failure');
+  });
+  try {
+    const provider = new OpenAIProvider({ apiKey: SECRET, baseUrl: fake.url, defaultModel: 'fake' });
+    let errorMessage = '';
+    try {
+      await provider.generate({ prompt: 'irrelevant' });
+    } catch (err) {
+      errorMessage = err instanceof Error ? err.message : String(err);
+    }
+    const containsSecret = errorMessage.includes(SECRET);
+    const pass = errorMessage.length > 0 && !containsSecret;
+    record('O api key not leaked', pass, 'msgLen=' + errorMessage.length + ' containsSecret=' + containsSecret);
+  } finally {
+    await fake.close();
+  }
+}
+
+async function testP(): Promise<void> {
+  console.log('[LLM] Test P: OpenAI adapter missing choices -> INVALID_RESPONSE');
+  const fake = await startFakeServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ model: 'fake' }));
+  });
+  try {
+    const provider = new OpenAIProvider({ apiKey: 'sk-test-abc', baseUrl: fake.url, defaultModel: 'fake' });
+    let threwCode: string | null = null;
+    try {
+      await provider.generate({ prompt: 'irrelevant' });
+    } catch (err) {
+      if (err instanceof LLMProviderError) threwCode = err.code;
+    }
+    record('P openai invalid response', threwCode === 'INVALID_RESPONSE', 'code=' + threwCode);
+  } finally {
+    await fake.close();
+  }
+}
+
 async function main(): Promise<void> {
   console.log('[LLM] Phase 3.1 provider smoke tests');
   await testA();
   await testB();
   await testC();
   await testD();
+  await testE();
+  await testF();
+  await testG();
+  await testH();
+  await testI();
+  await testJ();
+  await testK();
+  await testL();
+  await testM();
+  await testN();
+  await testO();
+  await testP();
 
   console.log('');
   console.log('[LLM] Results:');
