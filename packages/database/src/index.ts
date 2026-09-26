@@ -6,3 +6,19 @@ export * from './repositories/workflowRepository';
 export * from './repositories/outboxRepository';
 export * from './repositories/membershipRepository';
 export * from './repositories/llmUsageRepository';
+
+export type {
+  AuditEventType,
+  AuditMetadata,
+  RecordAuditEventInput,
+  AuditEvent,
+  RecordAuditResult,
+  GetAuditEventsOptions,
+  DeriveLogicalEventKeyInput,
+} from './repositories/auditRepository';
+export {
+  recordAuditEvent,
+  getOrganizationAuditEvents,
+  deriveLogicalEventKey,
+  AuditMetadataError,
+} from './repositories/auditRepository';

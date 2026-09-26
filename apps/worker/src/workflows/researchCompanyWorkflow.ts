@@ -89,6 +89,13 @@ export interface ResearchCompanyWorkflowInput {
   projectId?: string;
   userId: string;
   companyName: string;
+  /**
+   * Phase 3.18: correlation ID propagated from HTTP boundary through
+   * task input. Passed through to terminal activity calls so future
+   * audit emission can attach it. Never read from env, never generated
+   * inside the workflow.
+   */
+  requestId?: string;
 }
 
 export interface ResearchCompanyWorkflowOutput {
@@ -241,6 +248,7 @@ export async function researchCompanyWorkflow(
       organizationId: input.organizationId,
       expectedStatus: 'RUNNING',
       output: output as unknown as Record<string, unknown>,
+      requestId: input.requestId,
     });
 
     return output;
@@ -254,6 +262,7 @@ export async function researchCompanyWorkflow(
         organizationId: input.organizationId,
         expectedStatus: 'RUNNING',
         errorMessage,
+        requestId: input.requestId,
       });
     } catch {
       // Preserve the original workflow failure.

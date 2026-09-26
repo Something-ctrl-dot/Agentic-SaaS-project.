@@ -45,6 +45,13 @@ export interface MarkTaskCompletedInput {
   organizationId: string;
   expectedStatus: 'RUNNING';
   output?: Record<string, unknown>;
+  /**
+   * Phase 3.18: correlation ID propagated from HTTP boundary through
+   * workflow input. Forwarded to transitionTaskStatus so the
+   * task.completed audit event carries the effective request ID.
+   * Null / absent is permitted and results in request_id = NULL.
+   */
+  requestId?: string;
 }
 
 export async function markTaskCompleted(input: MarkTaskCompletedInput): Promise<void> {
@@ -54,7 +61,8 @@ export async function markTaskCompleted(input: MarkTaskCompletedInput): Promise<
     input.expectedStatus,
     'COMPLETED',
     undefined,
-    input.output
+    input.output,
+    { requestId: input.requestId }
   );
 }
 
@@ -63,6 +71,13 @@ export interface MarkTaskFailedInput {
   organizationId: string;
   expectedStatus: 'RUNNING';
   errorMessage: string;
+  /**
+   * Phase 3.18: correlation ID propagated from HTTP boundary through
+   * workflow input. Forwarded to transitionTaskStatus so the
+   * task.failed audit event carries the effective request ID.
+   * Null / absent is permitted and results in request_id = NULL.
+   */
+  requestId?: string;
 }
 
 export async function markTaskFailed(input: MarkTaskFailedInput): Promise<void> {
@@ -71,6 +86,8 @@ export async function markTaskFailed(input: MarkTaskFailedInput): Promise<void> 
     input.organizationId,
     input.expectedStatus,
     'FAILED',
-    input.errorMessage
+    input.errorMessage,
+    undefined,
+    { requestId: input.requestId }
   );
 }

@@ -394,6 +394,7 @@ async function main() {
         /* ignore */
       }
     }
+    await superuserPool.query(`DELETE FROM app.audit_events WHERE organization_id IN (SELECT id FROM app.organizations WHERE name LIKE 'cancel-rec-%')`);
     await superuserPool.query(`DELETE FROM app.organizations WHERE name LIKE 'cancel-rec-%'`);
     await superuserPool.query(`DELETE FROM auth.users WHERE email LIKE 'cancel-rec-%'`);
     await superuserPool.end();

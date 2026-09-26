@@ -243,6 +243,7 @@ async function main() {
         await h.terminate();
       } catch {}
     }
+    await superuserPool.query('DELETE FROM app.audit_events WHERE organization_id = $1', [orgId]);
     await dispatcherPool.query('DELETE FROM app.organizations WHERE id = $1', [orgId]);
     await superuserPool.query('DELETE FROM auth.users WHERE email LIKE $1', ['races-%']);
     await dispatcherPool.end();

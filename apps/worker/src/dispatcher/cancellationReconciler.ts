@@ -1,4 +1,5 @@
 import { setTimeout as delay } from 'timers/promises';
+import { createLogger } from '@agentic/observability';
 import {
   findCancellationCandidates,
   findStaleWorkflowCandidates,
@@ -20,11 +21,10 @@ type ReconcileOutcome =
   | 'unavailable'
   | 'noop';
 
+const logger = createLogger({ service: 'worker', component: 'cancellationReconciler' });
+
 function log(level: 'info' | 'warn' | 'error', msg: string, meta: Record<string, unknown> = {}): void {
-  const entry = { ts: new Date().toISOString(), level, msg, component: 'cancellationReconciler', ...meta };
-  const line = JSON.stringify(entry);
-  if (level === 'error') console.error(line);
-  else console.log(line);
+  logger[level](msg, meta);
 }
 
 function errorString(err: unknown): string {

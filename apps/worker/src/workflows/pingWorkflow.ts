@@ -19,6 +19,13 @@ export interface PingWorkflowInput {
   userId: string;
   testMode?: PingTestMode;
   cancelTestSleepSeconds?: number;
+  /**
+   * Phase 3.18: correlation ID propagated from HTTP boundary through
+   * task input. Passed through to terminal activity calls so future
+   * audit emission can attach it. Never read from env, never generated
+   * inside the workflow.
+   */
+  requestId?: string;
 }
 
 export interface PingWorkflowOutput {
@@ -55,6 +62,7 @@ export async function pingWorkflow(input: PingWorkflowInput): Promise<PingWorkfl
       organizationId: input.organizationId,
       expectedStatus: 'RUNNING',
       output: { result },
+      requestId: input.requestId,
     });
 
     return { result, taskId: input.taskId };
@@ -71,6 +79,7 @@ export async function pingWorkflow(input: PingWorkflowInput): Promise<PingWorkfl
         organizationId: input.organizationId,
         expectedStatus: 'RUNNING',
         errorMessage,
+        requestId: input.requestId,
       });
     } catch {
       // Ignore failure-marking errors — preserve the original workflow failure

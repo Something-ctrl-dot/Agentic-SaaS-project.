@@ -307,6 +307,7 @@ async function main() {
     console.log('[TASKS-POST] All tests passed');
   } finally {
     console.log('[TASKS-POST] Cleanup...');
+    await superuserPool.query(`DELETE FROM app.audit_events WHERE organization_id IN (SELECT id FROM app.organizations WHERE name LIKE 'tasks-post-%')`);
     await superuserPool.query(`DELETE FROM app.organizations WHERE name LIKE 'tasks-post-%'`);
     await superuserPool.query(`DELETE FROM auth.users WHERE email LIKE 'tasks-post-%'`);
     await superuserPool.end();

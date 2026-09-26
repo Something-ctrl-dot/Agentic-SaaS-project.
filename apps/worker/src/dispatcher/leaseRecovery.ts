@@ -1,13 +1,13 @@
 import { setTimeout as delay } from 'timers/promises';
+import { createLogger } from '@agentic/observability';
 import { reclaimExpiredLeases } from '@agentic/database';
 
 const LEASE_RECOVERY_INTERVAL_MS = 5000;
 
+const logger = createLogger({ service: 'worker', component: 'leaseRecovery' });
+
 function log(level: 'info' | 'error', msg: string, meta: Record<string, unknown> = {}): void {
-  const entry = { ts: new Date().toISOString(), level, msg, component: 'leaseRecovery', ...meta };
-  const line = JSON.stringify(entry);
-  if (level === 'error') console.error(line);
-  else console.log(line);
+  logger[level](msg, meta);
 }
 
 async function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {

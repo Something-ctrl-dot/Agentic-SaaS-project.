@@ -1,6 +1,7 @@
 import os from 'os';
 import { setTimeout as delay } from 'timers/promises';
 import { WorkflowExecutionAlreadyStartedError } from '@temporalio/client';
+import { createLogger } from '@agentic/observability';
 import {
   claimPendingEvent,
   markOutboxDispatched,
@@ -21,11 +22,35 @@ const TASK_QUEUE = process.env.TASK_QUEUE || 'default';
 
 const WORKER_ID = `${process.pid}@${os.hostname()}`;
 
+const logger = createLogger({ service: 'worker', component: 'dispatcher' });
+
+/**
+ * Phase 3.18: standardize worker logging through @agentic/observability.
+ * Camel-case meta keys used at existing call sites are normalized to
+ * snake_case to match the approved log shape. Arrays of strings are
+ * joined so they survive the logger's '[array]' redaction.
+ */
+const FIELD_ALIASES: Record<string, string> = {
+  taskId: 'task_id',
+  organizationId: 'organization_id',
+  workflowId: 'workflow_id',
+  runId: 'run_id',
+  eventId: 'event_id',
+  activityId: 'activity_id',
+  userId: 'user_id',
+};
+
 function log(level: 'info' | 'warn' | 'error', msg: string, meta: Record<string, unknown> = {}): void {
-  const entry = { ts: new Date().toISOString(), level, msg, workerId: WORKER_ID, ...meta };
-  const line = JSON.stringify(entry);
-  if (level === 'error') console.error(line);
-  else console.log(line);
+  const normalized: Record<string, unknown> = { workerId: WORKER_ID };
+  for (const [k, v] of Object.entries(meta)) {
+    const key = FIELD_ALIASES[k] ?? k;
+    if (Array.isArray(v) && v.every((x) => typeof x === 'string')) {
+      normalized[key] = (v as string[]).join(',');
+    } else {
+      normalized[key] = v;
+    }
+  }
+  logger[level](msg, normalized);
 }
 
 function errorString(err: unknown): string {
@@ -170,20 +195,31 @@ export async function processOutboxEvent(event: OutboxEvent, workerId: string): 
   const workflowId = `task-${taskId}`;
   const temporalClient = getTemporalClient();
 
+  // Phase 3.18: propagate requestId from task input into workflow input.
+  // Missing requestId is permitted (older tasks); workflows treat it as
+  // optional and simply pass undefined through.
+  const inputRecord = refreshed.input as Record<string, unknown> | null;
+  const requestId =
+    inputRecord && typeof inputRecord.requestId === 'string'
+      ? inputRecord.requestId
+      : undefined;
+
   const commonContext = {
     taskId,
     organizationId: orgId,
     projectId: refreshed.project_id ?? undefined,
     userId: refreshed.created_by,
+    requestId,
   };
 
   let workflowName: string;
   let workflowArgs: unknown[];
 
   if (refreshed.workflow_kind === 'research_company') {
-    const input = refreshed.input as Record<string, unknown> | null;
     const companyName =
-      input && typeof input.companyName === 'string' ? input.companyName : null;
+      inputRecord && typeof inputRecord.companyName === 'string'
+        ? inputRecord.companyName
+        : null;
     if (!companyName) {
       log('error', 'research_company task missing companyName in input', { eventId, taskId });
       const ok = await markOutboxFailed(eventId, workerId);

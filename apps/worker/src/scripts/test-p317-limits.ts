@@ -363,8 +363,8 @@ async function tA(): Promise<void> {
   const fakeId = '00000000-0000-0000-0000-000000000000';
   const url = `${NEXT_URL}/api/tasks/${fakeId}?organizationId=${fx.orgId}`;
 
-  // Default GET limit is 120/60s. Send 125 requests, expect ≥1 × 429.
-  const total = 125;
+  // Default GET limit is 120/60s. Send 200 requests (safety margin above the continuous-refill boundary), expect ≥1 × 429.
+  const total = 200;
   const statuses: number[] = [];
   let retryAfterSeen = false;
   let rateLimitedBodyOk = false;
@@ -433,9 +433,10 @@ async function tI(): Promise<void> {
   }
   const no429Normal = !normalStatuses.includes(429);
 
-  // Burst to trigger
+  // Burst to trigger. Budget raised to 200 to stay clear of the
+  // continuous-refill boundary (~125–135 depending on per-request latency).
   let burstHit429 = false;
-  for (let i = 0; i < 130; i++) {
+  for (let i = 0; i < 200; i++) {
     const res = await fetch(url, { headers: { Cookie: cookies } });
     if (res.status === 429) { burstHit429 = true; break; }
   }

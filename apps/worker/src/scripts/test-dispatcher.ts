@@ -160,6 +160,7 @@ async function main() {
     if (!allPassed) throw new Error('Dispatcher integration tests FAILED');
     console.log('\n[DISP] ✅ All dispatcher tests passed');
   } finally {
+    await superuserPool.query('DELETE FROM app.audit_events WHERE organization_id = $1', [orgId]);
     await dispatcherPool.query('DELETE FROM app.organizations WHERE id = $1', [orgId]);
     await superuserPool.query('DELETE FROM auth.users WHERE email LIKE $1', ['dispatcher-%']);
     await dispatcherPool.end();

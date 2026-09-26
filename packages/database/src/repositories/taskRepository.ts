@@ -2,6 +2,11 @@ import { PoolClient } from 'pg';
 import pool from '../pool';
 import dispatcherPool from '../pool-dispatcher';
 import { withTenantContext } from '../transaction';
+import {
+  recordAuditEventTx,
+  deriveLogicalEventKey,
+  type AuditEventType,
+} from './auditRepository';
 
 export type TaskStatus = 'CREATED' | 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'FAILED' | 'CANCELLED';
 
@@ -75,13 +80,19 @@ export async function findTaskByIdempotencyKey(
   });
 }
 
+export interface TransitionAuditOptions {
+  requestId?: string;
+  actorUserId?: string | null;
+}
+
 export async function transitionTaskStatus(
   id: string,
   organizationId: string,
   expectedStatus: TaskStatus,
   newStatus: TaskStatus,
   errorMessage?: string,
-  output?: Record<string, unknown>
+  output?: Record<string, unknown>,
+  audit?: TransitionAuditOptions
 ): Promise<Task | null> {
   return withTenantContext(organizationId, async (client: PoolClient) => {
     const result = await client.query<Task>(
@@ -95,7 +106,39 @@ export async function transitionTaskStatus(
        RETURNING *`,
       [id, expectedStatus, newStatus, errorMessage || null, output || null]
     );
-    return result.rows[0] || null;
+    if (result.rows.length === 0) {
+      return null;
+    }
+    const updated = result.rows[0];
+
+    // Phase 3.18: emit terminal-state audit events inside the same
+    // transaction as the successful CAS update. If the audit insert fails,
+    // the entire transaction rolls back — no state without its audit.
+    let eventType: AuditEventType | null = null;
+    if (newStatus === 'COMPLETED') eventType = 'task.completed';
+    else if (newStatus === 'FAILED') eventType = 'task.failed';
+
+    if (eventType) {
+      await recordAuditEventTx(client, {
+        organizationId,
+        actorUserId: audit?.actorUserId ?? null,
+        eventType,
+        resourceType: 'task',
+        resourceId: id,
+        requestId: audit?.requestId ?? null,
+        logicalEventKey: deriveLogicalEventKey({
+          eventType,
+          taskId: id,
+          version: updated.version,
+        }),
+        metadata: {
+          previous_status: expectedStatus,
+          task_status: newStatus,
+        },
+      });
+    }
+
+    return updated;
   });
 }
 
@@ -104,9 +147,15 @@ export interface RequestCancellationResult {
   transitioned: boolean;
 }
 
+export interface RequestCancellationOptions {
+  requestId?: string;
+  actorUserId?: string;
+}
+
 export async function requestCancellation(
   taskId: string,
-  organizationId: string
+  organizationId: string,
+  opts: RequestCancellationOptions = {}
 ): Promise<RequestCancellationResult | null> {
   return withTenantContext(organizationId, async (client: PoolClient) => {
     const lockResult = await client.query<Task>(
@@ -116,13 +165,18 @@ export async function requestCancellation(
     if (lockResult.rows.length === 0) return null;
 
     const task = lockResult.rows[0];
-
-    if (task.status === 'COMPLETED' || task.status === 'FAILED' || task.status === 'CANCELLED') {
+    const terminalStatuses: TaskStatus[] = ['COMPLETED', 'FAILED', 'CANCELLED'];
+    if (terminalStatuses.includes(task.status)) {
       return { task, transitioned: false };
     }
 
+    const alreadyRequested = task.cancellation_requested === true;
+
+    let updated: Task;
+    let transitioned: boolean;
+
     if (task.status === 'CREATED') {
-      const updated = await client.query<Task>(
+      const r = await client.query<Task>(
         `UPDATE app.tasks
          SET cancellation_requested = TRUE,
              status = 'CANCELLED',
@@ -141,10 +195,9 @@ export async function requestCancellation(
          WHERE task_id = $1 AND status IN ('PENDING', 'DISPATCHING')`,
         [taskId]
       );
-      return { task: updated.rows[0], transitioned: true };
-    }
-
-    if (task.status === 'QUEUED') {
+      updated = r.rows[0];
+      transitioned = true;
+    } else if (task.status === 'QUEUED') {
       const outboxResult = await client.query<{ status: string }>(
         'SELECT status FROM app.outbox_events WHERE task_id = $1',
         [taskId]
@@ -152,7 +205,7 @@ export async function requestCancellation(
       const outboxStatus = outboxResult.rows[0]?.status;
 
       if (outboxStatus === 'PENDING') {
-        const updated = await client.query<Task>(
+        const r = await client.query<Task>(
           `UPDATE app.tasks
            SET cancellation_requested = TRUE,
                status = 'CANCELLED',
@@ -171,10 +224,24 @@ export async function requestCancellation(
            WHERE task_id = $1 AND status = 'PENDING'`,
           [taskId]
         );
-        return { task: updated.rows[0], transitioned: true };
+        updated = r.rows[0];
+        transitioned = true;
+      } else {
+        const r = await client.query<Task>(
+          `UPDATE app.tasks
+           SET cancellation_requested = TRUE,
+               version = version + 1,
+               updated_at = now()
+           WHERE id = $1
+           RETURNING *`,
+          [taskId]
+        );
+        updated = r.rows[0];
+        transitioned = false;
       }
-
-      const updated = await client.query<Task>(
+    } else {
+      // RUNNING
+      const r = await client.query<Task>(
         `UPDATE app.tasks
          SET cancellation_requested = TRUE,
              version = version + 1,
@@ -183,20 +250,35 @@ export async function requestCancellation(
          RETURNING *`,
         [taskId]
       );
-      return { task: updated.rows[0], transitioned: false };
+      updated = r.rows[0];
+      transitioned = false;
     }
 
-    // RUNNING
-    const updated = await client.query<Task>(
-      `UPDATE app.tasks
-       SET cancellation_requested = TRUE,
-           version = version + 1,
-           updated_at = now()
-       WHERE id = $1
-       RETURNING *`,
-      [taskId]
-    );
-    return { task: updated.rows[0], transitioned: false };
+    // Phase 3.18: emit task.cancel.requested on the first request only
+    // (false -> true transition of cancellation_requested). Replays of the
+    // same cancel request are no-ops. Audit insert failure rolls back the
+    // whole transaction.
+    if (!alreadyRequested) {
+      await recordAuditEventTx(client, {
+        organizationId,
+        actorUserId: opts.actorUserId ?? null,
+        eventType: 'task.cancel.requested',
+        resourceType: 'task',
+        resourceId: taskId,
+        requestId: opts.requestId ?? null,
+        logicalEventKey: deriveLogicalEventKey({
+          eventType: 'task.cancel.requested',
+          taskId,
+          version: updated.version,
+        }),
+        metadata: {
+          previous_status: task.status,
+          task_status: updated.status,
+        },
+      });
+    }
+
+    return { task: updated, transitioned };
   });
 }
 
@@ -275,8 +357,9 @@ export async function createTaskWithOutbox(
       }
     }
 
-    // Race is now impossible: we hold the org row lock and have confirmed
-    // no existing idempotency_key row. The INSERT should always succeed.
+    // Race is now impossible: we hold the org advisory lock and have
+    // confirmed no existing idempotency_key row. The INSERT should always
+    // succeed.
     const insertResult = await client.query<Task>(
       `INSERT INTO app.tasks (organization_id, project_id, created_by, idempotency_key, input, workflow_kind)
        VALUES ($1, $2, $3, $4, $5, $6)
@@ -298,6 +381,57 @@ export async function createTaskWithOutbox(
        VALUES ($1, $2, 'START_WORKFLOW')`,
       [input.organizationId, task.id]
     );
+
+    // Phase 3.18: emit task.created (and, for research tasks,
+    // research.company.requested) inside the same transaction as the task
+    // creation. If the audit insert fails, the whole transaction rolls
+    // back — no task without its audit event. Idempotent retries hit the
+    // existing-task branch above and never reach this point.
+    const auditRequestId =
+      input.input && typeof input.input.requestId === 'string'
+        ? input.input.requestId
+        : null;
+
+    const workflowKind = input.workflowKind ?? 'ping';
+
+    await recordAuditEventTx(client, {
+      organizationId: input.organizationId,
+      actorUserId: input.userId,
+      eventType: 'task.created',
+      resourceType: 'task',
+      resourceId: task.id,
+      requestId: auditRequestId,
+      logicalEventKey: deriveLogicalEventKey({
+        eventType: 'task.created',
+        taskId: task.id,
+      }),
+      metadata: {
+        workflow_kind: workflowKind,
+      },
+    });
+
+    if (workflowKind === 'research_company') {
+      const companyName =
+        input.input && typeof input.input.companyName === 'string'
+          ? input.input.companyName
+          : undefined;
+      await recordAuditEventTx(client, {
+        organizationId: input.organizationId,
+        actorUserId: input.userId,
+        eventType: 'research.company.requested',
+        resourceType: 'task',
+        resourceId: task.id,
+        requestId: auditRequestId,
+        logicalEventKey: deriveLogicalEventKey({
+          eventType: 'research.company.requested',
+          taskId: task.id,
+        }),
+        metadata: {
+          company_name: companyName,
+          workflow_kind: 'research_company',
+        },
+      });
+    }
 
     return { task, created: true };
   });

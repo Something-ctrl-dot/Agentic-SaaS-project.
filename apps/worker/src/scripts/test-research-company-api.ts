@@ -429,6 +429,7 @@ async function main(): Promise<void> {
     console.log('[P39-API] All tests passed');
   } finally {
     console.log('[P39-API] Cleanup...');
+    await superuserPool.query(`DELETE FROM app.audit_events WHERE organization_id IN (SELECT id FROM app.organizations WHERE name LIKE 'p39-%')`);
     await superuserPool.query(`DELETE FROM app.organizations WHERE name LIKE 'p39-%'`);
     await superuserPool.query(`DELETE FROM auth.users WHERE email LIKE 'p39-%'`);
     await superuserPool.end();

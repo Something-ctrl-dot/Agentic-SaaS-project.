@@ -256,6 +256,7 @@ async function main() {
     if (!allPassed) throw new Error('Step 3.3 tests FAILED');
     console.log('[L3.3] All tests passed');
   } finally {
+    await superuserPool.query('DELETE FROM app.audit_events WHERE organization_id = $1', [orgId]);
     await dispatcherPool.query('DELETE FROM app.organizations WHERE id = $1', [orgId]);
     await superuserPool.query('DELETE FROM auth.users WHERE email LIKE $1', ['step33-%']);
     await dispatcherPool.end();
