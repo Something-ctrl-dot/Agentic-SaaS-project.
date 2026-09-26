@@ -1,5 +1,6 @@
 import { Worker, NativeConnection } from '@temporalio/worker';
-import { pingWorkflow } from './workflows/pingWorkflow';
+import { createLogger } from '@agentic/observability';
+import { pool as appPool, dispatcherPool } from '@agentic/database';
 import * as taskActivities from './activities/taskActivities';
 import { extractClaimsActivity } from './activities/extractClaimsActivity';
 import { synthesizeBriefActivity } from './activities/synthesizeBriefActivity';
@@ -10,9 +11,18 @@ import { runDispatcher } from './dispatcher';
 import { runLeaseRecovery } from './dispatcher/leaseRecovery';
 import { runCancellationReconciler } from './dispatcher/cancellationReconciler';
 import { closeTemporalClient } from './temporalClient';
+import { validateWorkerStartupEnv } from './env';
 
 const TEMPORAL_ADDRESS = process.env.TEMPORAL_ADDRESS || 'localhost:7233';
 const TASK_QUEUE = process.env.TASK_QUEUE || 'default';
+
+/**
+ * Phase 3.19 Increment 2B: hardcoded shutdown timeout. Configurable
+ * override (WORKER_SHUTDOWN_TIMEOUT_MS) is deferred to a later increment.
+ */
+const SHUTDOWN_TIMEOUT_MS = 30000;
+
+const logger = createLogger({ service: 'worker', component: 'lifecycle' });
 
 /**
  * Phase 3.17: bounded worker activity/workflow concurrency.
@@ -37,7 +47,31 @@ const MAX_CONCURRENT_ACTIVITIES = positiveIntEnv('TEMPORAL_MAX_CONCURRENT_ACTIVI
 const MAX_CONCURRENT_WORKFLOW_TASKS = positiveIntEnv('TEMPORAL_MAX_CONCURRENT_WORKFLOW_TASKS', 8);
 const MAX_CONCURRENT_ACTIVITY_POLLS = positiveIntEnv('TEMPORAL_MAX_CONCURRENT_ACTIVITY_POLLS', 2);
 
+type Phase = 'BOOTING' | 'RUNNING' | 'SHUTTING_DOWN' | 'SETTLED';
+
+interface ComponentSummary {
+  component: string;
+  status: 'fulfilled' | 'rejected';
+  error_class?: string;
+}
+
+const COMPONENT_NAMES: string[] = [
+  'worker.run',
+  'dispatcher',
+  'leaseRecovery',
+  'cancellationReconciler',
+];
+
 async function main(): Promise<void> {
+  validateWorkerStartupEnv();
+
+  let phase: Phase = 'BOOTING';
+  const abortController = new AbortController();
+  let shutdownTimeoutHandle: NodeJS.Timeout | null = null;
+  let fatalRecorded = false;
+  let fatalComponent: string | null = null;
+  let fatalErrorClass: string | null = null;
+
   const connection = await NativeConnection.connect({ address: TEMPORAL_ADDRESS });
 
   const worker = await Worker.create({
@@ -45,7 +79,14 @@ async function main(): Promise<void> {
     namespace: 'default',
     taskQueue: TASK_QUEUE,
     workflowsPath: require.resolve('./workflows'),
-    activities: { ...taskActivities, extractClaimsActivity, synthesizeBriefActivity, verifyBriefActivity, webSearchActivity, fetchPageActivity },
+    activities: {
+      ...taskActivities,
+      extractClaimsActivity,
+      synthesizeBriefActivity,
+      verifyBriefActivity,
+      webSearchActivity,
+      fetchPageActivity,
+    },
     maxConcurrentActivityTaskExecutions: MAX_CONCURRENT_ACTIVITIES,
     maxConcurrentWorkflowTaskExecutions: MAX_CONCURRENT_WORKFLOW_TASKS,
     maxConcurrentActivityTaskPolls: MAX_CONCURRENT_ACTIVITY_POLLS,
@@ -57,27 +98,164 @@ async function main(): Promise<void> {
     ' activityPolls=' + MAX_CONCURRENT_ACTIVITY_POLLS
   );
 
-  const abortController = new AbortController();
+  /**
+   * Idempotent shutdown initiation. Primary guard is `phase`. Repeated
+   * signals during SHUTTING_DOWN or after SETTLED are silently no-ops
+   * (with a structured info log).
+   */
+  const initiateShutdown = (reason: string, signal?: string): void => {
+    if (phase === 'SHUTTING_DOWN' || phase === 'SETTLED') {
+      logger.info('shutdown already in progress', { signal: signal ?? null });
+      return;
+    }
+    phase = 'SHUTTING_DOWN';
+    logger.info('worker shutdown initiated', {
+      signal: signal ?? null,
+      reason,
+    });
 
-  const shutdown = async (signal: string): Promise<void> => {
-    console.log(`Received ${signal}, shutting down...`);
+    // Tell auxiliary loops to exit.
     abortController.abort();
-    worker.shutdown();
+
+    // Request Temporal worker shutdown exactly once. Guard with the
+    // SDK's public getState() so a stale signal never triggers a
+    // second shutdown call.
+    try {
+      if (worker.getState() === 'RUNNING') {
+        worker.shutdown();
+      }
+    } catch (err) {
+      logger.warn('worker.shutdown call failed', {
+        error_class: err instanceof Error ? err.name : 'Unknown',
+      });
+    }
+
+    // Arm the shutdown timeout once.
+    if (shutdownTimeoutHandle === null) {
+      shutdownTimeoutHandle = setTimeout(() => {
+        if (phase !== 'SHUTTING_DOWN') return;
+        logger.error('worker shutdown timeout', { timeout_ms: SHUTDOWN_TIMEOUT_MS });
+        process.exit(1);
+      }, SHUTDOWN_TIMEOUT_MS);
+    }
   };
 
-  process.on('SIGINT', () => void shutdown('SIGINT'));
-  process.on('SIGTERM', () => void shutdown('SIGTERM'));
+  process.on('SIGINT', () => initiateShutdown('signal', 'SIGINT'));
+  process.on('SIGTERM', () => initiateShutdown('signal', 'SIGTERM'));
 
+  phase = 'RUNNING';
   console.log(`Worker ready: address=${TEMPORAL_ADDRESS} taskQueue=${TASK_QUEUE}`);
 
-  await Promise.all([
-    worker.run(),
-    runDispatcher(abortController.signal),
-    runLeaseRecovery(abortController.signal),
-    runCancellationReconciler(abortController.signal),
+  // Start the four long-running components.
+  // Fatal-error record: first-wins. Records the first component to fail
+  // unexpectedly so exit classification is deterministic even if multiple
+  // components reject concurrently.
+  const recordFatal = (component: string, err: unknown): void => {
+    if (fatalRecorded) return;
+    fatalRecorded = true;
+    fatalComponent = component;
+    fatalErrorClass = err instanceof Error ? err.name : 'Unknown';
+    logger.error('fatal component failure', {
+      component,
+      error_class: fatalErrorClass,
+    });
+  };
+
+  // Wrap each long-running component so an unexpected rejection both
+  // (a) records the first fatal cause and (b) triggers the shutdown
+  // convergence path (abort auxiliary loops + request Temporal shutdown
+  // if still RUNNING). The rejection is re-thrown so Promise.allSettled
+  // still observes it as rejected — no swallowing.
+  const attachFatal = <T>(component: string, p: Promise<T>): Promise<T> =>
+    p.catch((err: unknown) => {
+      recordFatal(component, err);
+      if (phase === 'RUNNING') {
+        initiateShutdown(component + '-fatal');
+      }
+      throw err;
+    });
+
+  const workerRunPromise = attachFatal('worker.run', worker.run());
+  const dispatcherPromise = attachFatal(
+    'dispatcher',
+    runDispatcher(abortController.signal)
+  );
+  const leaseRecoveryPromise = attachFatal(
+    'leaseRecovery',
+    runLeaseRecovery(abortController.signal)
+  );
+  const cancellationPromise = attachFatal(
+    'cancellationReconciler',
+    runCancellationReconciler(abortController.signal)
+  );
+
+  const results = await Promise.allSettled([
+    workerRunPromise,
+    dispatcherPromise,
+    leaseRecoveryPromise,
+    cancellationPromise,
   ]);
 
-  await closeTemporalClient();
+  const summaries: ComponentSummary[] = results.map((r, i) => {
+    if (r.status === 'fulfilled') {
+      return { component: COMPONENT_NAMES[i], status: 'fulfilled' };
+    }
+    const errClass = r.reason instanceof Error ? r.reason.name : 'Unknown';
+    return { component: COMPONENT_NAMES[i], status: 'rejected', error_class: errClass };
+  });
+
+  logger.info('all components settled', {
+    summary: summaries.map((s) => `${s.component}:${s.status}`).join(','),
+  });
+
+  // Transition to SETTLED before any cleanup that the timeout should not
+  // interrupt.
+  phase = 'SETTLED';
+
+  if (shutdownTimeoutHandle !== null) {
+    clearTimeout(shutdownTimeoutHandle);
+    shutdownTimeoutHandle = null;
+  }
+
+  // Cleanup 1 — Temporal client.
+  try {
+    await closeTemporalClient();
+  } catch (err) {
+    logger.error('temporal client close failed', {
+      error_class: err instanceof Error ? err.name : 'Unknown',
+    });
+  }
+
+  // Cleanup 2 — pools. dispatcherPool first, then the app pool. Each
+  // independently attempted so one failure does not skip the other.
+  try {
+    await dispatcherPool.end();
+    logger.info('dispatcher pool closed');
+  } catch (err) {
+    logger.error('dispatcher pool close failed', {
+      error_class: err instanceof Error ? err.name : 'Unknown',
+    });
+  }
+
+  try {
+    await appPool.end();
+    logger.info('app pool closed');
+  } catch (err) {
+    logger.error('app pool close failed', {
+      error_class: err instanceof Error ? err.name : 'Unknown',
+    });
+  }
+
+  if (fatalRecorded) {
+    logger.error('worker terminated with fatal error', {
+      component: fatalComponent,
+      error_class: fatalErrorClass,
+    });
+    process.exit(1);
+  }
+
+  logger.info('worker shutdown complete');
+  // Natural exit: main resolves, event loop empties, process ends.
 }
 
 main().catch((err) => {
