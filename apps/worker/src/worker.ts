@@ -55,6 +55,21 @@ interface ComponentSummary {
   error_class?: string;
 }
 
+/**
+ * Phase 3.19 Increment 2C-1: narrow lifecycle override seam for tests.
+ *
+ * Production invokes main() with no argument; every override defaults to
+ * the real component. Tests import main and pass one or more overrides
+ * to deterministically exercise the fatal and double-signal paths.
+ * Not a general DI container — exactly the four long-running components.
+ */
+export interface LifecycleOverrides {
+  workerRun?: () => Promise<void>;
+  runDispatcher?: (signal: AbortSignal) => Promise<void>;
+  runLeaseRecovery?: (signal: AbortSignal) => Promise<void>;
+  runCancellationReconciler?: (signal: AbortSignal) => Promise<void>;
+}
+
 const COMPONENT_NAMES: string[] = [
   'worker.run',
   'dispatcher',
@@ -62,7 +77,7 @@ const COMPONENT_NAMES: string[] = [
   'cancellationReconciler',
 ];
 
-async function main(): Promise<void> {
+export async function main(overrides: LifecycleOverrides = {}): Promise<void> {
   validateWorkerStartupEnv();
 
   let phase: Phase = 'BOOTING';
@@ -175,19 +190,15 @@ async function main(): Promise<void> {
       throw err;
     });
 
-  const workerRunPromise = attachFatal('worker.run', worker.run());
-  const dispatcherPromise = attachFatal(
-    'dispatcher',
-    runDispatcher(abortController.signal)
-  );
-  const leaseRecoveryPromise = attachFatal(
-    'leaseRecovery',
-    runLeaseRecovery(abortController.signal)
-  );
-  const cancellationPromise = attachFatal(
-    'cancellationReconciler',
-    runCancellationReconciler(abortController.signal)
-  );
+  const workerRunFn = overrides.workerRun ?? (() => worker.run());
+  const dispatcherFn = overrides.runDispatcher ?? runDispatcher;
+  const leaseRecoveryFn = overrides.runLeaseRecovery ?? runLeaseRecovery;
+  const cancellationFn = overrides.runCancellationReconciler ?? runCancellationReconciler;
+
+  const workerRunPromise = attachFatal('worker.run', workerRunFn());
+  const dispatcherPromise = attachFatal('dispatcher', dispatcherFn(abortController.signal));
+  const leaseRecoveryPromise = attachFatal('leaseRecovery', leaseRecoveryFn(abortController.signal));
+  const cancellationPromise = attachFatal('cancellationReconciler', cancellationFn(abortController.signal));
 
   const results = await Promise.allSettled([
     workerRunPromise,
@@ -258,7 +269,9 @@ async function main(): Promise<void> {
   // Natural exit: main resolves, event loop empties, process ends.
 }
 
-main().catch((err) => {
-  console.error('Worker failed to start:', err);
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch((err) => {
+    console.error('Worker failed to start:', err);
+    process.exit(1);
+  });
+}
