@@ -103,7 +103,7 @@ export function createLogger(context: LogContext): Logger {
     safe.ts = merged.ts;
     safe.level = level;
     safe.service = context.service;
-    safe.component = context.component;
+    if (meta?.component === undefined) safe.component = context.component;
     safe.event = event;
     const line = JSON.stringify(safe);
     if (level === 'error') console.error(line);

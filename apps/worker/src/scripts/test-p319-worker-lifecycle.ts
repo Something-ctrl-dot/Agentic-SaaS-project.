@@ -375,6 +375,27 @@ async function parentScenario7(baseEnv: NodeJS.ProcessEnv): Promise<ScenarioResu
 // Parent spawner for child-mode scenarios (8-12)
 // ----------------------------------------------------------------
 
+async function parentLoggerPrecedence(baseEnv: NodeJS.ProcessEnv): Promise<ScenarioResult> {
+  const name = '13. logger component precedence';
+  const child = spawnChild(
+    'node',
+    ['-r', 'ts-node/register/transpile-only', TEST_SCRIPT, '--scenario', '99'],
+    baseEnv
+  );
+  const { code, timedOut } = await waitForExit(child, SCENARIO_TIMEOUT_MS);
+  if (timedOut) { await killChild(child); return { name, pass: false, detail: 'timed out' }; }
+  const out = child.state.stdout;
+  const c1 = out.includes('CHILD99_CASE1_OK');
+  const c2 = out.includes('CHILD99_CASE2_OK');
+  const c3 = out.includes('CHILD99_CASE3_OK');
+  const pass = code === 0 && c1 && c2 && c3;
+  return {
+    name,
+    pass,
+    detail: `exit=${code} case1=${c1} case2=${c2} case3=${c3}`,
+  };
+}
+
 async function runChildScenario(
   scenario: number,
   baseEnv: NodeJS.ProcessEnv
@@ -413,14 +434,18 @@ async function parentScenario8(baseEnv: NodeJS.ProcessEnv): Promise<ScenarioResu
   const illegal = hasIllegalState(raw);
   const fatalClass = strField(fatalPayload, 'error_class');
   const termClass = strField(termPayload, 'error_class');
+  const fatalComp = strField(fatalPayload, 'component');
+  const termComp = strField(termPayload, 'component');
   const leaked = currentSecrets().some((s) => raw.includes(s));
   const pass = code === 1
     && initCount === 1
     && fatalCount === 1
     && fatalClass === 'WorkerRunFatal'
+    && fatalComp === 'worker.run'
     && settledCount === 1
     && termCount === 1
     && termClass === 'WorkerRunFatal'
+    && termComp === 'worker.run'
     && dPool === 1
     && aPool === 1
     && !illegal
@@ -428,7 +453,7 @@ async function parentScenario8(baseEnv: NodeJS.ProcessEnv): Promise<ScenarioResu
   return {
     name,
     pass,
-    detail: `exit=${code} init=${initCount} fatal=${fatalCount}/${fatalClass} settled=${settledCount} term=${termCount}/${termClass} dPool=${dPool} aPool=${aPool} illegal=${illegal} leaked=${leaked}`,
+    detail: `exit=${code} init=${initCount} fatal=${fatalCount}/${fatalClass}/${fatalComp} settled=${settledCount} term=${termCount}/${termClass}/${termComp} dPool=${dPool} aPool=${aPool} illegal=${illegal} leaked=${leaked}`,
   };
 }
 
@@ -453,19 +478,23 @@ async function parentFatalAux(
   const illegal = hasIllegalState(raw);
   const fatalClass = strField(fatalPayload, 'error_class');
   const termClass = strField(termPayload, 'error_class');
+  const fatalComp = strField(fatalPayload, 'component');
+  const termComp = strField(termPayload, 'component');
   const expectedClass = expectedComponent.charAt(0).toUpperCase() + expectedComponent.slice(1) + 'Fatal';
   const pass = code === 1
     && initCount === 1
     && fatalCount === 1
     && fatalClass === expectedClass
+    && fatalComp === expectedComponent
     && settledCount === 1
     && termCount === 1
     && termClass === expectedClass
+    && termComp === expectedComponent
     && !illegal;
   return {
     name,
     pass,
-    detail: `exit=${code} init=${initCount} fatal=${fatalCount}/${fatalClass} settled=${settledCount} term=${termCount}/${termClass} illegal=${illegal}`,
+    detail: `exit=${code} init=${initCount} fatal=${fatalCount}/${fatalClass}/${fatalComp} settled=${settledCount} term=${termCount}/${termClass}/${termComp} illegal=${illegal}`,
   };
 }
 
@@ -483,15 +512,19 @@ async function parentScenario12(baseEnv: NodeJS.ProcessEnv): Promise<ScenarioRes
   const illegal = hasIllegalState(raw);
   const fatalClass = strField(fatalPayload, 'error_class');
   const termClass = strField(termPayload, 'error_class');
+  const fatalComp = strField(fatalPayload, 'component');
+  const termComp = strField(termPayload, 'component');
   const pass = code === 1
     && fatalCount === 1
     && fatalClass === 'DispatcherFatal'
+    && fatalComp === 'dispatcher'
     && termClass === 'DispatcherFatal'
+    && termComp === 'dispatcher'
     && !illegal;
   return {
     name,
     pass,
-    detail: `exit=${code} fatalCount=${fatalCount} fatalClass=${fatalClass} termClass=${termClass} illegal=${illegal}`,
+    detail: `exit=${code} fatalCount=${fatalCount} fatalClass=${fatalClass}/${fatalComp} termClass=${termClass}/${termComp} illegal=${illegal}`,
   };
 }
 
@@ -672,10 +705,76 @@ async function childFatalAux(
 // Child mode dispatcher
 // ----------------------------------------------------------------
 
+async function childLoggerPrecedence(): Promise<number> {
+  // Focused logger precedence verification (Part F).
+  // Runs in isolation so it does not pollute the parent's stdout.
+
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { createLogger } = require('@agentic/observability') as {
+    createLogger: (ctx: { service: 'web' | 'worker'; component: string }) => {
+      info: (event: string, meta?: Record<string, unknown>) => void;
+      warn: (event: string, meta?: Record<string, unknown>) => void;
+      error: (event: string, meta?: Record<string, unknown>) => void;
+    };
+  };
+
+  const captured: string[] = [];
+  const origOut = process.stdout.write.bind(process.stdout);
+  const origErr = process.stderr.write.bind(process.stderr);
+  (process.stdout as unknown as { write: (c: unknown) => boolean }).write = (chunk: unknown) => {
+    captured.push(String(chunk));
+    return true;
+  };
+  (process.stderr as unknown as { write: (c: unknown) => boolean }).write = (chunk: unknown) => {
+    captured.push(String(chunk));
+    return true;
+  };
+
+  let case1 = false;
+  let case2 = false;
+  let case3 = false;
+
+  try {
+    // CASE 1: context.component = 'lifecycle', meta.component = 'dispatcher'
+    // Expected final JSON: component = 'dispatcher'
+    const log1 = createLogger({ service: 'worker', component: 'lifecycle' });
+    captured.length = 0;
+    log1.error('probe1', { component: 'dispatcher', error_class: 'X' });
+    const j1 = findEvent(parseLines(captured.join('')), 'probe1');
+    case1 = !!(j1 && j1.component === 'dispatcher');
+
+    // CASE 2: context.component = 'dispatcher', no meta.component
+    // Expected final JSON: component = 'dispatcher'
+    const log2 = createLogger({ service: 'worker', component: 'dispatcher' });
+    captured.length = 0;
+    log2.info('probe2');
+    const j2 = findEvent(parseLines(captured.join('')), 'probe2');
+    case2 = !!(j2 && j2.component === 'dispatcher');
+
+    // CASE 3: context.component = 'lifecycle', meta has task_id but no component
+    // Expected final JSON: component = 'lifecycle', task_id = 'x'
+    const log3 = createLogger({ service: 'worker', component: 'lifecycle' });
+    captured.length = 0;
+    log3.info('probe3', { task_id: 'x' });
+    const j3 = findEvent(parseLines(captured.join('')), 'probe3');
+    case3 = !!(j3 && j3.component === 'lifecycle' && j3.task_id === 'x');
+  } finally {
+    (process.stdout as unknown as { write: typeof process.stdout.write }).write = origOut;
+    (process.stderr as unknown as { write: typeof process.stderr.write }).write = origErr;
+  }
+
+  console.log(case1 ? 'CHILD99_CASE1_OK' : 'CHILD99_CASE1_FAIL');
+  console.log(case2 ? 'CHILD99_CASE2_OK' : 'CHILD99_CASE2_FAIL');
+  console.log(case3 ? 'CHILD99_CASE3_OK' : 'CHILD99_CASE3_FAIL');
+
+  return (case1 && case2 && case3) ? 0 : 1;
+}
+
 async function runChildMode(scenario: number): Promise<number> {
   try {
     if (scenario === 6) return await childScenario6();
     if (scenario === 8) return await childScenario8();
+    if (scenario === 99) return await childLoggerPrecedence();
     if (scenario === 9 || scenario === 10 || scenario === 11) {
       return await childFatalAux(scenario);
     }
@@ -721,6 +820,7 @@ async function runParentMode(): Promise<number> {
   push(await parentFatalAux('10. fatal leaseRecovery', 10, 'leaseRecovery', baseEnv));
   push(await parentFatalAux('11. fatal cancellationReconciler', 11, 'cancellationReconciler', baseEnv));
   push(await parentScenario12(baseEnv));
+  push(await parentLoggerPrecedence(baseEnv));
 
   const passed = results.filter((r) => r.pass).length;
   console.log('');
