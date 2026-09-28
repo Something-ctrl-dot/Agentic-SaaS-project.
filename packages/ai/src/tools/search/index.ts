@@ -10,3 +10,5 @@ export type { SearXNGClientConfig, SearXNGRawResult } from './searxngClient';
 export { createWebSearchTool, webSearchInputSchema } from './webSearchTool';
 export type { WebSearchToolConfig } from './webSearchTool';
 export { SearxngSearchProvider } from './searxngProvider';
+export { BraveSearchProvider } from './braveProvider';
+export type { BraveSearchProviderConfig } from './braveProvider';

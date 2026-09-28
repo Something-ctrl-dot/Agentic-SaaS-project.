@@ -7,14 +7,14 @@ export interface WebSearchInput {
 }
 
 /**
- * SEARCH-1: named union of search provider identifiers.
+ * Named union of search provider identifiers.
  *
- * Currently only 'searxng' is implemented. Future providers (Brave Search
- * API is the approved next candidate) extend this union. The literal is
- * widened here once so that adding a provider later does not require
- * touching this file or any consumer.
+ * SEARCH-1 introduced the alias. SEARCH-2 widens the value set from
+ * 'searxng' alone to 'searxng' | 'brave'. Future providers extend
+ * this union. Consumers switch on this value; adding a member here is
+ * additive.
  */
-export type SearchProviderName = 'searxng';
+export type SearchProviderName = 'searxng' | 'brave';
 
 export interface SearchResult {
   url: string;
@@ -30,15 +30,12 @@ export interface WebSearchOutput {
 }
 
 /**
- * SEARCH-1: provider-neutral search boundary.
+ * Provider-neutral search boundary.
  *
  * A SearchProvider is the abstraction the worker's webSearchActivity
- * depends on. Its single method returns the existing WebSearchOutput
- * type — no new shape is introduced. Errors are thrown as ToolError
- * from ../types, matching the codes already classified by the activity.
- *
- * SearXNG is the first implementation (SearxngSearchProvider). The
- * interface is deliberately narrow: one method, one input, one output.
+ * depends on. Its single method returns WebSearchOutput — no new shape
+ * is introduced. Errors are thrown as ToolError from ../types, matching
+ * the codes already classified by the activity.
  */
 export interface SearchProvider {
   search(input: WebSearchInput, ctx: ToolExecutionContext): Promise<WebSearchOutput>;

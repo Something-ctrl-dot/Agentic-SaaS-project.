@@ -1,15 +1,16 @@
 import { ApplicationFailure } from '@temporalio/common';
-import { SearxngSearchProvider, type SearchProvider } from '@agentic/ai';
+import {
+  SearxngSearchProvider,
+  BraveSearchProvider,
+  type SearchProvider,
+} from '@agentic/ai';
 
 /**
- * SEARCH-1: runtime search provider selection.
+ * SEARCH-1 / SEARCH-2: runtime search provider selection.
  *
  * SEARCH_PROVIDER environment variable selects the backend:
- *   - "searxng" (default): local SearXNG instance. Behavior is identical
- *     to the pre-SEARCH-1 code path in webSearchActivity.
- *   - (future) additional providers will be added as adapters are
- *     implemented. Brave Search API is the approved next candidate,
- *     deferred to a separate increment.
+ *   - "searxng" (default): local SearXNG instance.
+ *   - "brave": Brave Search API.
  *
  * Missing SEARCH_PROVIDER preserves backward compatibility and defaults to
  * "searxng". An explicitly requested but unsupported provider fails fast
@@ -26,6 +27,9 @@ export interface SearchProviderEnv {
   SEARCH_PROVIDER?: string;
   SEARXNG_URL?: string;
   SEARXNG_TIMEOUT_MS?: string;
+  BRAVE_SEARCH_API_KEY?: string;
+  BRAVE_SEARCH_TIMEOUT_MS?: string;
+  BRAVE_SEARCH_BASE_URL?: string;
 }
 
 function num(v: string | undefined): number | undefined {
@@ -54,8 +58,23 @@ export function selectSearchProvider(env: SearchProviderEnv): SearchProvider {
     });
   }
 
+  if (name === 'brave') {
+    const apiKey = env.BRAVE_SEARCH_API_KEY;
+    if (!apiKey || apiKey.length === 0) {
+      throw ApplicationFailure.nonRetryable(
+        'BRAVE_SEARCH_API_KEY is not configured',
+        'SEARCH_CONFIG_INVALID'
+      );
+    }
+    return new BraveSearchProvider({
+      apiKey,
+      baseUrl: env.BRAVE_SEARCH_BASE_URL,
+      timeoutMs: num(env.BRAVE_SEARCH_TIMEOUT_MS),
+    });
+  }
+
   throw ApplicationFailure.nonRetryable(
-    `Unsupported SEARCH_PROVIDER: "${raw}". Supported: searxng.`,
+    `Unsupported SEARCH_PROVIDER: "${raw}". Supported: searxng, brave.`,
     'SEARCH_CONFIG_INVALID'
   );
 }
