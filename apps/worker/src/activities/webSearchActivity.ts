@@ -1,20 +1,16 @@
-import {
-  createWebSearchTool,
-  ToolError,
-  type WebSearchOutput,
-} from '@agentic/ai';
+import { ToolError, type WebSearchOutput } from '@agentic/ai';
 import { ApplicationFailure } from '@temporalio/common';
+import { getSearchProvider } from '../ai/search';
 
 /**
- * Temporal Activity: run a web search via the existing WebSearchTool.
+ * Temporal Activity: run a web search via the selected SearchProvider.
  *
- * Thin wrapper — all search logic, deduplication, and URL validation live
- * in @agentic/ai. This Activity only:
- *   - reads SearXNG env config (matching apps/worker/src/ai/client.ts)
- *   - caches a process-scoped tool instance
- *   - classifies ToolError into retryable / non-retryable
+ * SEARCH-1: the activity is now provider-neutral. The actual search
+ * backend is chosen by SEARCH_PROVIDER (see apps/worker/src/ai/search.ts)
+ * and memoized per worker process. Provider selection and env validation
+ * moved out of this file into selectSearchProvider.
  *
- * Retry semantics:
+ * Retry semantics (unchanged):
  *   - INVALID_INPUT     -> non-retryable (bad query)
  *   - TIMEOUT           -> retryable
  *   - UNAVAILABLE       -> retryable
@@ -28,31 +24,11 @@ export interface WebSearchActivityInput {
   taskId: string;
 }
 
-let cachedTool: ReturnType<typeof createWebSearchTool> | null = null;
-
-function getTool(): ReturnType<typeof createWebSearchTool> {
-  if (!cachedTool) {
-    const baseUrl = process.env.SEARXNG_URL;
-    if (!baseUrl) {
-      throw new ApplicationFailure(
-        'SEARXNG_URL is not configured',
-        'ToolError.CONFIG',
-        true
-      );
-    }
-    const timeoutMs = process.env.SEARXNG_TIMEOUT_MS
-      ? Number(process.env.SEARXNG_TIMEOUT_MS)
-      : undefined;
-    cachedTool = createWebSearchTool({ baseUrl, timeoutMs });
-  }
-  return cachedTool;
-}
-
 export async function webSearchActivity(
   input: WebSearchActivityInput
 ): Promise<WebSearchOutput> {
   try {
-    return await getTool().execute(
+    return await getSearchProvider().search(
       {
         query: input.query,
         maxResults: input.maxResults,

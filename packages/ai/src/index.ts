@@ -81,3 +81,6 @@ export {
 } from './verification';
 
 export * from './evaluation';
+
+export type { SearchProvider, SearchProviderName } from './tools/search';
+export { SearxngSearchProvider } from './tools/search';
