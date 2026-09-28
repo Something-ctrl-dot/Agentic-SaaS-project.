@@ -171,9 +171,6 @@ async function main(): Promise<void> {
     'ToolError.CONFIG'
   );
 
-  // SEARCH-2: 'brave' is now a known provider. This test now exercises the
-  // "missing key" branch of the brave selector instead of the unknown-provider
-  // branch. Both throw SEARCH_CONFIG_INVALID, so the assertion still holds.
   expectThrow(
     '7. brave without API key throws SEARCH_CONFIG_INVALID',
     () =>
@@ -257,33 +254,64 @@ async function main(): Promise<void> {
     );
   }
 
-  // Test 13: URL validation — non-http(s) items are skipped, not thrown.
+  // Test 13a: non-http(s) scheme (ftp) → EXECUTION_FAILED
   {
     const provider = new BraveSearchProvider({
       apiKey: TEST_KEY,
       fetchImpl: (async () =>
-        okJson(
-          bravePayload([
-            { url: 'https://ok.example.com/', title: 'ok' },
-            { url: 'ftp://bad.example.com/file', title: 'ftp-bad' },
-            { url: 'not-a-url', title: 'nope' },
-            { url: 'https://also-ok.example.com/', title: 'ok2' },
-          ])
-        )) as unknown as typeof fetch,
+        okJson(bravePayload([{ url: 'ftp://example.com/file', title: 'ftp' }]))) as unknown as typeof fetch,
     });
-    const out = await provider.search({ query: 'x' }, DUMMY_CTX);
-    const ok =
-      out.results.length === 2 &&
-      out.results[0].url === 'https://ok.example.com/' &&
-      out.results[1].url === 'https://also-ok.example.com/';
-    record(
-      '13. URL validation skips non-http(s) items',
-      ok,
-      `len=${out.results.length}`
+    await expectToolError(
+      '13a. ftp URL → EXECUTION_FAILED',
+      () => provider.search({ query: 'x' }, DUMMY_CTX),
+      'EXECUTION_FAILED'
+    );
+  }
+
+  // Test 13b: javascript: scheme → EXECUTION_FAILED
+  {
+    const provider = new BraveSearchProvider({
+      apiKey: TEST_KEY,
+      fetchImpl: (async () =>
+        okJson(bravePayload([{ url: 'javascript:alert(1)', title: 'js' }]))) as unknown as typeof fetch,
+    });
+    await expectToolError(
+      '13b. javascript: URL → EXECUTION_FAILED',
+      () => provider.search({ query: 'x' }, DUMMY_CTX),
+      'EXECUTION_FAILED'
+    );
+  }
+
+  // Test 13c: unparseable URL string → EXECUTION_FAILED
+  {
+    const provider = new BraveSearchProvider({
+      apiKey: TEST_KEY,
+      fetchImpl: (async () =>
+        okJson(bravePayload([{ url: 'not-a-url', title: 'bad' }]))) as unknown as typeof fetch,
+    });
+    await expectToolError(
+      '13c. unparseable URL → EXECUTION_FAILED',
+      () => provider.search({ query: 'x' }, DUMMY_CTX),
+      'EXECUTION_FAILED'
+    );
+  }
+
+  // Test 13d: https:// with no host → EXECUTION_FAILED
+  {
+    const provider = new BraveSearchProvider({
+      apiKey: TEST_KEY,
+      fetchImpl: (async () =>
+        okJson(bravePayload([{ url: 'https://', title: 'empty-host' }]))) as unknown as typeof fetch,
+    });
+    await expectToolError(
+      '13d. https:// with empty host → EXECUTION_FAILED',
+      () => provider.search({ query: 'x' }, DUMMY_CTX),
+      'EXECUTION_FAILED'
     );
   }
 
   // Test 14: deduplication — canonical equivalent URLs collapse.
+  // All items have valid HTTP(S) URLs; deduplication is preserved.
   {
     const provider = new BraveSearchProvider({
       apiKey: TEST_KEY,

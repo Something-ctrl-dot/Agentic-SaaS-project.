@@ -198,11 +198,19 @@ export class BraveSearchProvider implements SearchProvider {
           'Brave Search API response result missing required "url"'
         );
       }
-      // Present-but-invalid URL schemes are skipped, matching webSearchTool.ts.
-      if (!isValidHttpUrl(item.url)) continue;
+      // Malformed or non-HTTP(S) URL: never silently discarded.
+      // The vendor response is treated as invalid data, not a partial
+      // success. Raw URL text is not echoed into the error message to
+      // avoid surfacing arbitrary vendor-controlled content.
+      if (!isValidHttpUrl(item.url)) {
+        throw new ToolError(
+          'EXECUTION_FAILED',
+          'Brave Search API response result contained an invalid URL'
+        );
+      }
 
       const key = canonicalKey(item.url);
-      if (seen.has(key)) continue;
+      if (seen.has(key)) continue; // duplicate of an already-accepted valid URL
       seen.add(key);
 
       results.push({
