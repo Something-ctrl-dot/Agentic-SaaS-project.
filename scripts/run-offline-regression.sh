@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+#
+# Phase 3.24: offline regression runner.
+#
+# Runs the deterministic, offline validation suites. Does NOT require
+# Postgres, Temporal, Next.js, API keys, or any network access.
+#
+# This is the fast, hermetic companion to run-phase2-regression.sh,
+# which exercises the durable-task pipeline and therefore requires live
+# infrastructure.
+#
+# Run from anywhere:
+#   bash scripts/run-offline-regression.sh
+#   ./scripts/run-offline-regression.sh
+#
+# Exits 0 only if every stage passes. On first failure, prints the
+# failing stage and exits 1.
+
+set -u
+
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$REPO_ROOT"
+
+echo "[offline] repo root: $REPO_ROOT"
+
+run_stage() {
+  local name="$1"
+  local workdir="$2"
+  shift 2
+  echo
+  echo "=========================================================="
+  echo "STAGE: $name"
+  echo "=========================================================="
+  if ( cd "$workdir" && "$@" ); then
+    echo "[PASS] $name"
+    return 0
+  else
+    echo "[FAIL] $name"
+    return 1
+  fi
+}
+
+# ---- Stage 1: packages/ai typecheck ----------------------------------------
+if ! run_stage "packages/ai typecheck" "$REPO_ROOT/packages/ai" npx tsc --noEmit; then
+  echo "[offline] FAILED at stage: packages/ai typecheck"
+  exit 1
+fi
+
+# ---- Stage 2: apps/worker typecheck ----------------------------------------
+if ! run_stage "apps/worker typecheck" "$REPO_ROOT/apps/worker" npx tsc --noEmit; then
+  echo "[offline] FAILED at stage: apps/worker typecheck"
+  exit 1
+fi
+
+# ---- Stage 3: apps/web typecheck -------------------------------------------
+if ! run_stage "apps/web typecheck" "$REPO_ROOT/apps/web" npx tsc --noEmit; then
+  echo "[offline] FAILED at stage: apps/web typecheck"
+  exit 1
+fi
+
+# ---- Stage 4: Phase 3.23 environment validation tests ----------------------
+if ! run_stage "Phase 3.23 env validation tests" "$REPO_ROOT/apps/worker" npx ts-node --transpile-only src/scripts/test-env-validation.ts; then
+  echo "[offline] FAILED at stage: Phase 3.23 env validation tests"
+  exit 1
+fi
+
+# ---- Stage 5: E2 evaluation contract tests ---------------------------------
+if ! run_stage "E2 evaluation contract tests" "$REPO_ROOT/apps/worker" npx ts-node --transpile-only src/scripts/test-evaluation-contracts.ts; then
+  echo "[offline] FAILED at stage: E2 evaluation contract tests"
+  exit 1
+fi
+
+# ---- Stage 6: E5 deterministic judge tests ---------------------------------
+if ! run_stage "E5 deterministic judge tests" "$REPO_ROOT/apps/worker" npx ts-node --transpile-only src/scripts/test-evaluation-judge.ts; then
+  echo "[offline] FAILED at stage: E5 deterministic judge tests"
+  exit 1
+fi
+
+# ---- Stage 7: SEARCH provider selector + adapter tests ---------------------
+if ! run_stage "SEARCH provider tests" "$REPO_ROOT/apps/worker" npx ts-node --transpile-only src/scripts/test-search-provider.ts; then
+  echo "[offline] FAILED at stage: SEARCH provider tests"
+  exit 1
+fi
+
+echo
+echo "=========================================================="
+echo "=== OFFLINE REGRESSION: ALL PASS ==="
+echo "=========================================================="
+exit 0
