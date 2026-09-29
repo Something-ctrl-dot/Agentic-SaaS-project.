@@ -367,7 +367,7 @@ async function main(): Promise<void> {
     const providerErr = new Error('connection refused');
     const provider = makeMockProvider([providerErr]);
     const r = await judge(CASE_COMPLETED, highQualityArtifact, provider);
-    const ok = r.status === 'unavailable' && r.errorDetail?.startsWith('provider error');
+    const ok = r.status === 'unavailable' && (r.errorDetail?.startsWith('provider error') ?? false);
     record(
       '11. provider failure → unavailable',
       ok,
