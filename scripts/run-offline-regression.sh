@@ -124,6 +124,12 @@ if ! run_stage "Observability request-ID tests" "$REPO_ROOT/apps/worker" npx ts-
   exit 1
 fi
 
+# ---- Stage 15: Audit logical event key tests -------------------------------
+if ! run_stage "Audit logical event key tests" "$REPO_ROOT/apps/worker" npx ts-node --transpile-only src/scripts/test-audit-logical-key.ts; then
+  echo "[offline] FAILED at stage: Audit logical event key tests"
+  exit 1
+fi
+
 echo
 echo "=========================================================="
 echo "=== OFFLINE REGRESSION: ALL PASS ==="
