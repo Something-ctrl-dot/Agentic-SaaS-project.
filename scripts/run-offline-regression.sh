@@ -82,6 +82,24 @@ if ! run_stage "SEARCH provider tests" "$REPO_ROOT/apps/worker" npx ts-node --tr
   exit 1
 fi
 
+# ---- Stage 8: Extract claims tests -----------------------------------------
+if ! run_stage "Extract claims tests" "$REPO_ROOT/apps/worker" npx ts-node --transpile-only src/scripts/test-extract-claims.ts; then
+  echo "[offline] FAILED at stage: Extract claims tests"
+  exit 1
+fi
+
+# ---- Stage 9: Synthesize brief tests ---------------------------------------
+if ! run_stage "Synthesize brief tests" "$REPO_ROOT/apps/worker" npx ts-node --transpile-only src/scripts/test-synthesize-brief.ts; then
+  echo "[offline] FAILED at stage: Synthesize brief tests"
+  exit 1
+fi
+
+# ---- Stage 10: Verify brief tests ------------------------------------------
+if ! run_stage "Verify brief tests" "$REPO_ROOT/apps/worker" npx ts-node --transpile-only src/scripts/test-verify-brief.ts; then
+  echo "[offline] FAILED at stage: Verify brief tests"
+  exit 1
+fi
+
 echo
 echo "=========================================================="
 echo "=== OFFLINE REGRESSION: ALL PASS ==="
