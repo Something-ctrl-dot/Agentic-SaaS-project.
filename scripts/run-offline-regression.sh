@@ -112,6 +112,12 @@ if ! run_stage "Research workflow helper tests" "$REPO_ROOT/apps/worker" npx ts-
   exit 1
 fi
 
+# ---- Stage 13: Cost model and budget checks --------------------------------
+if ! run_stage "Cost model and budget checks" "$REPO_ROOT/apps/worker" npx ts-node --transpile-only src/scripts/test-cost-model.ts; then
+  echo "[offline] FAILED at stage: Cost model and budget checks"
+  exit 1
+fi
+
 echo
 echo "=========================================================="
 echo "=== OFFLINE REGRESSION: ALL PASS ==="
