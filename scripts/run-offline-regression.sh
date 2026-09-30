@@ -118,6 +118,12 @@ if ! run_stage "Cost model and budget checks" "$REPO_ROOT/apps/worker" npx ts-no
   exit 1
 fi
 
+# ---- Stage 14: Observability request-ID tests ------------------------------
+if ! run_stage "Observability request-ID tests" "$REPO_ROOT/apps/worker" npx ts-node --transpile-only src/scripts/test-observability-requestid.ts; then
+  echo "[offline] FAILED at stage: Observability request-ID tests"
+  exit 1
+fi
+
 echo
 echo "=========================================================="
 echo "=== OFFLINE REGRESSION: ALL PASS ==="
