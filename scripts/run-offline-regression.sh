@@ -130,6 +130,12 @@ if ! run_stage "Audit logical event key tests" "$REPO_ROOT/apps/worker" npx ts-n
   exit 1
 fi
 
+# ---- Stage 16: SSRF URL validation tests -----------------------------------
+if ! run_stage "SSRF URL validation tests" "$REPO_ROOT/apps/worker" npx ts-node --transpile-only src/scripts/test-ssrf-validation.ts; then
+  echo "[offline] FAILED at stage: SSRF URL validation tests"
+  exit 1
+fi
+
 echo
 echo "=========================================================="
 echo "=== OFFLINE REGRESSION: ALL PASS ==="
