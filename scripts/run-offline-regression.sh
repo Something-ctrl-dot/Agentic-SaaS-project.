@@ -100,6 +100,18 @@ if ! run_stage "Verify brief tests" "$REPO_ROOT/apps/worker" npx ts-node --trans
   exit 1
 fi
 
+# ---- Stage 11: Tool registry smoke tests -----------------------------------
+if ! run_stage "Tool registry smoke tests" "$REPO_ROOT/apps/worker" npx ts-node --transpile-only src/scripts/test-tool-registry.ts; then
+  echo "[offline] FAILED at stage: Tool registry smoke tests"
+  exit 1
+fi
+
+# ---- Stage 12: Research workflow helper tests ------------------------------
+if ! run_stage "Research workflow helper tests" "$REPO_ROOT/apps/worker" npx ts-node --transpile-only src/scripts/test-research-company-workflow.ts; then
+  echo "[offline] FAILED at stage: Research workflow helper tests"
+  exit 1
+fi
+
 echo
 echo "=========================================================="
 echo "=== OFFLINE REGRESSION: ALL PASS ==="
