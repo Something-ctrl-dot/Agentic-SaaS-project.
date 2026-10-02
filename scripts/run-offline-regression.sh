@@ -142,6 +142,12 @@ if ! run_stage "Logger redaction tests" "$REPO_ROOT/apps/worker" npx ts-node --t
   exit 1
 fi
 
+# ---- Stage 18: CRM repository contract tests -------------------------------
+if ! run_stage "CRM repository contract tests" "$REPO_ROOT/apps/worker" npx ts-node --transpile-only src/scripts/test-crm-repositories.ts; then
+  echo "[offline] FAILED at stage: CRM repository contract tests"
+  exit 1
+fi
+
 echo
 echo "=========================================================="
 echo "=== OFFLINE REGRESSION: ALL PASS ==="

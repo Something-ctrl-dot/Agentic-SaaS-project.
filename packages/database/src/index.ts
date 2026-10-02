@@ -22,3 +22,10 @@ export {
   deriveLogicalEventKey,
   AuditMetadataError,
 } from './repositories/auditRepository';
+
+export * from './repositories/accountRepository';
+export * from './repositories/leadRepository';
+export * from './repositories/productFitRepository';
+export * from './repositories/outreachDraftRepository';
+export * from './repositories/approvalRepository';
+export * from './repositories/agentTaskRepository';
