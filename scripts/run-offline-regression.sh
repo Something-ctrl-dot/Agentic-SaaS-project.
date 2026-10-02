@@ -136,6 +136,12 @@ if ! run_stage "SSRF URL validation tests" "$REPO_ROOT/apps/worker" npx ts-node 
   exit 1
 fi
 
+# ---- Stage 17: Logger redaction tests --------------------------------------
+if ! run_stage "Logger redaction tests" "$REPO_ROOT/apps/worker" npx ts-node --transpile-only src/scripts/test-logger-redaction.ts; then
+  echo "[offline] FAILED at stage: Logger redaction tests"
+  exit 1
+fi
+
 echo
 echo "=========================================================="
 echo "=== OFFLINE REGRESSION: ALL PASS ==="
