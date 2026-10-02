@@ -236,9 +236,14 @@ async function main(): Promise<void> {
     record('16. prompt treats evidence as untrusted data', ok, `wrapped=${ok}`);
   }
   {
-    const ok = !/invent any product/i.test(KAI_SYSTEM_PROMPT) === false &&
-               /Do not invent products/.test(KAI_SYSTEM_PROMPT);
-    record('17. system prompt forbids inventing products', ok, `present=${ok}`);
+    const forbidsProducts = KAI_SYSTEM_PROMPT.includes('Do not invent products');
+    const forbidsSpecs = KAI_SYSTEM_PROMPT.includes('Do not invent specifications');
+    const ok = forbidsProducts && forbidsSpecs;
+    record(
+      '17. system prompt forbids inventing products and specifications',
+      ok,
+      `forbidsProducts=${forbidsProducts} forbidsSpecs=${forbidsSpecs}`
+    );
   }
 
   // ---- Source-text contract: retrieval + repository (18-24) ----
