@@ -32,6 +32,7 @@ import type * as agentTask from '../activities/agentTaskActivities';
 import type * as qualifyLead from '../activities/qualifyLeadActivity';
 import type * as retrieveChunks from '../activities/retrieveProductChunksActivity';
 import type * as assessFit from '../activities/assessProductFitActivity';
+import type * as draftOutreach from '../activities/draftOutreachActivity';
 
 import type { Claim, FetchPageOutput } from '@agentic/ai';
 
@@ -152,6 +153,17 @@ const { retrieveProductChunksActivity } =
 
 const { assessProductFitActivity } =
   proxyActivities<typeof assessFit>({
+    startToCloseTimeout: '120 seconds',
+    retry: {
+      maximumAttempts: 2,
+      initialInterval: '2 seconds',
+      maximumInterval: '15 seconds',
+      backoffCoefficient: 2,
+    },
+  });
+
+const { draftOutreachActivity } =
+  proxyActivities<typeof draftOutreach>({
     startToCloseTimeout: '120 seconds',
     retry: {
       maximumAttempts: 2,
@@ -395,6 +407,81 @@ async function runCompanyStage(args: {
           citationCount: productFit.citations.length,
           failureReason: null,
         };
+
+        // V2-E: Maya drafts outreach only when all four deterministic gate
+        // conditions hold. Refusal at the activity is a second-layer defense.
+        if (
+          productFit.refused === false &&
+          productFit.recommendation !== null &&
+          productFit.citations.length > 0
+        ) {
+          let mayaTaskId: string | null = null;
+          try {
+            const mayaTask = await createAgentTaskActivity({
+              organizationId: input.organizationId,
+              taskId: input.taskId,
+              agent: 'maya',
+              state: 'running',
+              payload: { company: candidate.companyName, leadId: lead.id },
+            });
+            mayaTaskId = mayaTask.id;
+
+            const draftResult = await draftOutreachActivity({
+              organizationId: input.organizationId,
+              taskId: input.taskId,
+              leadId: lead.id,
+              account: {
+                name: candidate.companyName,
+                domain: extractDomain(candidate.sourceUrl),
+                location: null,
+                industry: null,
+              },
+              leadRationale: qual.rationale,
+              productFit: {
+                recommendation: productFit.recommendation,
+                citations: productFit.citations,
+                refused: productFit.refused,
+                refusalReason: productFit.refusalReason,
+              },
+              language: 'en',
+            });
+
+            await updateAgentTaskStateActivity({
+              id: mayaTaskId,
+              organizationId: input.organizationId,
+              state: 'completed',
+              payload: {
+                status: draftResult.status,
+                draftCount: draftResult.drafts.length,
+              },
+            });
+          } catch (mayaErr) {
+            if (isCancellation(mayaErr)) {
+              if (mayaTaskId) {
+                try {
+                  await updateAgentTaskStateActivity({
+                    id: mayaTaskId,
+                    organizationId: input.organizationId,
+                    state: 'failed',
+                    payload: { reason: 'cancelled' },
+                  });
+                } catch { /* best-effort */ }
+              }
+              throw mayaErr;
+            }
+            const mayaMsg = mayaErr instanceof Error ? mayaErr.message : String(mayaErr);
+            if (mayaTaskId) {
+              try {
+                await updateAgentTaskStateActivity({
+                  id: mayaTaskId,
+                  organizationId: input.organizationId,
+                  state: 'failed',
+                  payload: { reason: mayaMsg.slice(0, 500) },
+                });
+              } catch { /* best-effort */ }
+            }
+          }
+        }
       } catch (kaiErr) {
         if (isCancellation(kaiErr)) {
           if (kaiTaskId) {

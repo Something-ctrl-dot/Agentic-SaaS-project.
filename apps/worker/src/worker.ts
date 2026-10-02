@@ -13,6 +13,7 @@ import { createLeadActivity } from './activities/createLeadActivity';
 import { createAgentTaskActivity, updateAgentTaskStateActivity } from './activities/agentTaskActivities';
 import { retrieveProductChunksActivity } from './activities/retrieveProductChunksActivity';
 import { assessProductFitActivity } from './activities/assessProductFitActivity';
+import { draftOutreachActivity } from './activities/draftOutreachActivity';
 import { runDispatcher } from './dispatcher';
 import { runLeaseRecovery } from './dispatcher/leaseRecovery';
 import { runCancellationReconciler } from './dispatcher/cancellationReconciler';
@@ -114,6 +115,7 @@ export async function main(overrides: LifecycleOverrides = {}): Promise<void> {
       updateAgentTaskStateActivity,
       retrieveProductChunksActivity,
       assessProductFitActivity,
+      draftOutreachActivity,
     },
     maxConcurrentActivityTaskExecutions: MAX_CONCURRENT_ACTIVITIES,
     maxConcurrentWorkflowTaskExecutions: MAX_CONCURRENT_WORKFLOW_TASKS,

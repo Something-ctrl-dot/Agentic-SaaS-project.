@@ -91,3 +91,5 @@ export * from './qualification';
 
 export * from './embeddings';
 export * from './product_fit';
+
+export * from './outreach';

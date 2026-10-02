@@ -166,6 +166,12 @@ if ! run_stage "Kai product-fit tests" "$REPO_ROOT/apps/worker" npx ts-node --tr
   exit 1
 fi
 
+# ---- Stage 22: Maya outreach tests -----------------------------------------
+if ! run_stage "Maya outreach tests" "$REPO_ROOT/apps/worker" npx ts-node --transpile-only src/scripts/test-maya-outreach.ts; then
+  echo "[offline] FAILED at stage: Maya outreach tests"
+  exit 1
+fi
+
 echo
 echo "=========================================================="
 echo "=== OFFLINE REGRESSION: ALL PASS ==="

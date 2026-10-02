@@ -168,22 +168,23 @@ function main(): void {
   // ---- STAGE / AGENT ALLOWLIST (18-19) ----
   {
     const ok =
-      SAM_STAGES.length === 4 &&
+      SAM_STAGES.length === 5 &&
       SAM_STAGES[0] === 'discovery' &&
       SAM_STAGES[1] === 'aria' &&
       SAM_STAGES[2] === 'leo' &&
-      SAM_STAGES[3] === 'kai';
-    record('18. fixed stage order (discovery → aria → leo → kai)', ok, JSON.stringify(SAM_STAGES));
+      SAM_STAGES[3] === 'kai' &&
+      SAM_STAGES[4] === 'maya';
+    record('18. fixed stage order (discovery → aria → leo → kai → maya)', ok, JSON.stringify(SAM_STAGES));
   }
   {
     const ok =
-      SAM_ALLOWED_AGENTS.length === 4 &&
+      SAM_ALLOWED_AGENTS.length === 5 &&
       SAM_ALLOWED_AGENTS.includes('sam') &&
       SAM_ALLOWED_AGENTS.includes('aria') &&
       SAM_ALLOWED_AGENTS.includes('leo') &&
       SAM_ALLOWED_AGENTS.includes('kai') &&
-      !SAM_ALLOWED_AGENTS.includes('maya' as never);
-    record('19. allowed agents are exactly sam/aria/leo/kai', ok, JSON.stringify(SAM_ALLOWED_AGENTS));
+      SAM_ALLOWED_AGENTS.includes('maya');
+    record('19. allowed agents are exactly sam/aria/leo/kai/maya', ok, JSON.stringify(SAM_ALLOWED_AGENTS));
   }
 
   // ---- DISCOVERY QUERIES (20-21) ----
@@ -208,15 +209,16 @@ function main(): void {
   const wfSrc = fs.existsSync(WF_PATH) ? fs.readFileSync(WF_PATH, 'utf8') : '';
 
   {
-    // V2-D: Kai is a legitimate stage now. Maya is still forbidden.
+    // V2-E: Kai and Maya are both legitimate stages.
     const hasKai = /['"]kai['"]/.test(wfSrc);
     const hasMaya = /['"]maya['"]/.test(wfSrc);
     const kaiInvoked = /retrieveProductChunksActivity|assessProductFitActivity/.test(wfSrc);
-    const ok = hasKai && !hasMaya && kaiInvoked;
+    const mayaInvoked = /draftOutreachActivity/.test(wfSrc);
+    const ok = hasKai && hasMaya && kaiInvoked && mayaInvoked;
     record(
-      '22. Kai is a legitimate stage; Maya is forbidden',
+      '22. Kai and Maya are both legitimate stages',
       ok,
-      `hasKai=${hasKai} hasMaya=${hasMaya} kaiInvoked=${kaiInvoked}`
+      `hasKai=${hasKai} hasMaya=${hasMaya} kaiInvoked=${kaiInvoked} mayaInvoked=${mayaInvoked}`
     );
   }
 

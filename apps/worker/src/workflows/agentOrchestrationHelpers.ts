@@ -14,10 +14,10 @@ export const MAX_LOCATIONS = 5;
 export const MAX_CANDIDATE_NAME_LENGTH = 120;
 
 /** Fixed deterministic stage list for V2-C. Sam cannot deviate from this order. */
-export const SAM_STAGES = ['discovery', 'aria', 'leo', 'kai'] as const;
+export const SAM_STAGES = ['discovery', 'aria', 'leo', 'kai', 'maya'] as const;
 
 /** Agents Sam is structurally permitted to invoke in V2-C. */
-export const SAM_ALLOWED_AGENTS = ['sam', 'aria', 'leo', 'kai'] as const;
+export const SAM_ALLOWED_AGENTS = ['sam', 'aria', 'leo', 'kai', 'maya'] as const;
 
 export interface AgentIntent {
   count: number;

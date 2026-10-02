@@ -322,8 +322,8 @@ async function main(): Promise<void> {
     record('31. Kai after Leo in SAM_STAGES', ok, JSON.stringify(SAM_STAGES));
   }
   {
-    const ok = SAM_ALLOWED_AGENTS.includes('kai') && !SAM_ALLOWED_AGENTS.includes('maya' as never);
-    record('32. Kai is in SAM_ALLOWED_AGENTS; maya not', ok, JSON.stringify(SAM_ALLOWED_AGENTS));
+    const ok = SAM_ALLOWED_AGENTS.includes('kai');
+    record('32. Kai is in SAM_ALLOWED_AGENTS', ok, JSON.stringify(SAM_ALLOWED_AGENTS));
   }
   {
     const ok = /createAgentTaskActivity[\s\S]{0,400}agent:\s*'kai'/.test(wf);
