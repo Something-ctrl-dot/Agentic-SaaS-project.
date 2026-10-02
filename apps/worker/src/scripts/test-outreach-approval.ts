@@ -284,6 +284,32 @@ function main(): void {
     );
   }
 
+  // ---- V2-F.2 corrective tests (41-43) ----
+  {
+    const usesEmitRateLimit = /emitRateLimitAudit/.test(route);
+    record(
+      '41. endpoint restores rate-limit audit',
+      usesEmitRateLimit,
+      `usesEmitRateLimit=${usesEmitRateLimit}`
+    );
+  }
+  {
+    const usesListUserOrganizations = /listUserOrganizations\(user\.id\)/.test(route);
+    record(
+      '42. endpoint derives rate-limit audit anchor server-side via listUserOrganizations(user.id)',
+      usesListUserOrganizations,
+      `ok=${usesListUserOrganizations}`
+    );
+  }
+  {
+    const readsClientOrg = /body\.organizationId/.test(route);
+    record(
+      '43. endpoint never reads client-supplied organizationId',
+      !readsClientOrg,
+      `readsClientOrg=${readsClientOrg}`
+    );
+  }
+
   // ---- Report ----
   console.log('[V2F] Results:');
   let all = true;

@@ -6,7 +6,9 @@ import { withRequestIdHeader } from '@/lib/requestId';
 import {
   decideOutreachDraft,
   findDraftOrganizationForUser,
+  listUserOrganizations,
 } from '@agentic/database';
+import { emitRateLimitAudit } from '@/lib/auditHelpers';
 import {
   checkRateLimit,
   getCancelLimit,
@@ -55,9 +57,27 @@ async function handlePost(
 
     const rl = checkRateLimit(user.id, ROUTE_KEY, getCancelLimit());
     if (!rl.allowed) {
-      // Rate-limit audit is skipped for this route: the authorized
-      // organization is not known before server-side resolution, and
-      // client-supplied organizationId is not accepted.
+      // Restore rate-limit auditing via a server-derived anchor. The
+      // client-supplied organizationId is never read here. The anchor
+      // is the user's own first organization (deterministic order by
+      // name); the audit event's RLS policy is satisfied by that org.
+      // If the user has no memberships, no audit is emitted — matching
+      // emitRateLimitAudit's null-tolerant contract.
+      void listUserOrganizations(user.id)
+        .then((orgs) => {
+          const auditOrgId = orgs[0]?.id;
+          if (!auditOrgId) return;
+          emitRateLimitAudit({
+            organizationId: auditOrgId,
+            actorUserId: user.id,
+            routeKey: ROUTE_KEY,
+            requestId,
+            limit: rl.limit,
+          });
+        })
+        .catch(() => {
+          /* best-effort; failure to audit does not affect the response */
+        });
       return buildRateLimitedResponse(rl);
     }
 
