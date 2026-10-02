@@ -51,8 +51,12 @@ function main(): void {
     record('3. endpoint uses Supabase auth', usesAuth, `usesAuth=${usesAuth}`);
   }
   {
-    const usesMembership = /checkMembership\(/.test(route);
-    record('4. endpoint checks organization membership', usesMembership, `ok=${usesMembership}`);
+    const usesCheckMembership = /checkMembership\b/.test(route);
+    record(
+      '4. endpoint does NOT call checkMembership (org derived server-side)',
+      !usesCheckMembership,
+      `usesCheckMembership=${usesCheckMembership}`
+    );
   }
   {
     const usesRequestId = /resolveRequestId\(/.test(route) && /withRequestIdHeader\(/.test(route);
@@ -226,6 +230,58 @@ function main(): void {
       : '';
     const mayaChanged = /decideOutreachDraft|outreachDecisionRepository|outreach\.draft\.(approved|rejected)/.test(mayaActivity);
     record('34. Maya activity untouched by V2-F concepts', !mayaChanged, `ok=${!mayaChanged}`);
+  }
+
+  // ---- V2-F.1 corrective tests (35-40) ----
+  {
+    const endpointBodyHasOrg = /organizationId:\s*uuidSchema/.test(route);
+    record(
+      '35. endpoint body schema excludes organizationId',
+      !endpointBodyHasOrg,
+      `hasOrgField=${endpointBodyHasOrg}`
+    );
+  }
+  {
+    const resolvesOrg = /findDraftOrganizationForUser\(/.test(route);
+    record(
+      '36. endpoint resolves organization server-side via findDraftOrganizationForUser',
+      resolvesOrg,
+      `ok=${resolvesOrg}`
+    );
+  }
+  {
+    const resolverExists = /export async function findDraftOrganizationForUser\(/.test(helper);
+    record(
+      '37. composite helper exports findDraftOrganizationForUser',
+      resolverExists,
+      `ok=${resolverExists}`
+    );
+  }
+  {
+    const usesDispatcherPool = /dispatcherPool\.query/.test(helper);
+    record(
+      '38. resolver uses dispatcherPool (system-scoped read)',
+      usesDispatcherPool,
+      `ok=${usesDispatcherPool}`
+    );
+  }
+  {
+    const usesExists = /EXISTS\s*\(/.test(helper);
+    const usesJoinLimit = /JOIN[\s\S]{0,200}LIMIT\s+1/i.test(helper);
+    record(
+      '39. resolver uses EXISTS, not JOIN ... LIMIT',
+      usesExists && !usesJoinLimit,
+      `usesExists=${usesExists} usesJoinLimit=${usesJoinLimit}`
+    );
+  }
+  {
+    const filtersByUser = /m\.user_id\s*=\s*\$2/.test(helper);
+    const filtersById = /d\.id\s*=\s*\$1/.test(helper);
+    record(
+      '40. resolver filters by both draftId and userId',
+      filtersByUser && filtersById,
+      `byUser=${filtersByUser} byDraft=${filtersById}`
+    );
   }
 
   // ---- Report ----

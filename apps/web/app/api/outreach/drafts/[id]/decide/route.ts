@@ -3,10 +3,9 @@ import { getServerClient } from '@/lib/supabase';
 import { apiError } from '@/lib/errors';
 import { resolveRequestId, REQUEST_ID_HEADER } from '@agentic/observability';
 import { withRequestIdHeader } from '@/lib/requestId';
-import { emitRateLimitAudit } from '@/lib/auditHelpers';
 import {
-  checkMembership,
   decideOutreachDraft,
+  findDraftOrganizationForUser,
 } from '@agentic/database';
 import {
   checkRateLimit,
@@ -20,13 +19,15 @@ import {
  * Human approval endpoint. Makes an explicit decision on a Maya-generated
  * outreach draft. Decision is either 'approved' or 'rejected'.
  *
- * The endpoint performs HTTP concerns only:
- *   auth → rate limit → validate → membership → delegate to the atomic
- *   decideOutreachDraft repository function → map result to HTTP status.
+ * Organization context is derived server-side: the authenticated user's
+ * membership is checked against the draft's owning organization. The
+ * client MUST NOT supply an organizationId; the body schema rejects it.
+ * A draft whose owning organization the caller is not a member of is
+ * indistinguishable from a nonexistent draft — both return 404 NOT_FOUND.
  *
- * All persistence — approval row, draft state transition, audit event —
- * happens inside the database layer's single transaction. The route
- * performs no direct writes.
+ * The endpoint performs HTTP concerns only. All persistence — approval
+ * row, draft state transition, audit event — happens inside the database
+ * layer's single transaction. The route performs no direct writes.
  *
  * No sending. Approval does NOT deliver the draft.
  */
@@ -35,7 +36,6 @@ const ROUTE_KEY = 'POST /api/outreach/drafts/[id]/decide';
 const uuidSchema = z.string().uuid();
 
 const decideBodySchema = z.object({
-  organizationId: uuidSchema,
   decision: z.enum(['approved', 'rejected']),
   notes: z.string().max(2000).nullable().optional(),
 });
@@ -53,23 +53,11 @@ async function handlePost(
       return apiError('UNAUTHORIZED', 'Not authenticated.', 401);
     }
 
-    const rawBody = await request.json().catch(() => ({}));
-    const body: Record<string, unknown> =
-      typeof rawBody === 'object' && rawBody !== null
-        ? (rawBody as Record<string, unknown>)
-        : {};
-    const auditOrgId =
-      typeof body.organizationId === 'string' ? body.organizationId : undefined;
-
     const rl = checkRateLimit(user.id, ROUTE_KEY, getCancelLimit());
     if (!rl.allowed) {
-      emitRateLimitAudit({
-        organizationId: auditOrgId,
-        actorUserId: user.id,
-        routeKey: ROUTE_KEY,
-        requestId,
-        limit: rl.limit,
-      });
+      // Rate-limit audit is skipped for this route: the authorized
+      // organization is not known before server-side resolution, and
+      // client-supplied organizationId is not accepted.
       return buildRateLimitedResponse(rl);
     }
 
@@ -77,6 +65,12 @@ async function handlePost(
     if (!idParse.success) {
       return apiError('VALIDATION_ERROR', 'id must be a UUID', 400);
     }
+
+    const rawBody = await request.json().catch(() => ({}));
+    const body: Record<string, unknown> =
+      typeof rawBody === 'object' && rawBody !== null
+        ? (rawBody as Record<string, unknown>)
+        : {};
 
     const bodyParse = decideBodySchema.safeParse(body);
     if (!bodyParse.success) {
@@ -88,11 +82,17 @@ async function handlePost(
       );
     }
 
-    const { organizationId, decision, notes } = bodyParse.data;
+    const { decision, notes } = bodyParse.data;
 
-    const membership = await checkMembership(user.id, organizationId);
-    if (!membership.isMember) {
-      return apiError('FORBIDDEN', 'Not a member of this organization.', 403);
+    // Server-side organization resolution. No client-supplied org.
+    const organizationId = await findDraftOrganizationForUser(
+      idParse.data,
+      user.id
+    );
+    if (!organizationId) {
+      // Covers both nonexistent drafts and cross-tenant drafts — no
+      // existence disclosure.
+      return apiError('NOT_FOUND', 'Draft not found.', 404);
     }
 
     const result = await decideOutreachDraft({

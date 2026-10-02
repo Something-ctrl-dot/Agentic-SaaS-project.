@@ -1,6 +1,7 @@
 
 import { PoolClient } from 'pg';
 import { withTenantContext } from '../transaction';
+import dispatcherPool from '../pool-dispatcher';
 import {
   recordAuditEventTx,
   deriveLogicalEventKey,
@@ -124,4 +125,47 @@ export async function decideOutreachDraft(
       state: input.decision,
     };
   });
+}
+
+/**
+ * V2-F: server-side organization resolution for an outreach draft decision.
+ *
+ * Given a draft ID and the authenticated user's ID, return the
+ * organization_id of the draft — but ONLY IF the user is a member of that
+ * organization. Returns null in every other case, including:
+ *   - draft does not exist
+ *   - draft exists but the user is not a member of its owning organization
+ *
+ * The client MUST NOT supply an organizationId. This resolver is the sole
+ * authority for deriving it.
+ *
+ * Why dispatcherPool: the caller cannot know the organization_id before
+ * resolution, so app.current_org_id cannot be set on the connection, and
+ * the outreach_drafts RLS policy would block a tenant-scoped read. This
+ * mirrors the existing findTaskByIdAdmin / findWorkflowRunByTaskIdAdmin
+ * pattern — trusted system reads that must see across tenants.
+ *
+ * Why EXISTS instead of JOIN ... LIMIT: a JOIN with LIMIT would silently
+ * absorb a hypothetical duplicate-membership row. The EXISTS clause is a
+ * boolean gate; the outer SELECT returns at most one row because
+ * app.outreach_drafts.id is the primary key. No arbitrary ordering, no
+ * first-match semantics.
+ */
+export async function findDraftOrganizationForUser(
+  draftId: string,
+  userId: string
+): Promise<string | null> {
+  const result = await dispatcherPool.query<{ organization_id: string }>(
+    `SELECT d.organization_id
+       FROM app.outreach_drafts d
+      WHERE d.id = $1
+        AND EXISTS (
+          SELECT 1
+            FROM app.organization_memberships m
+           WHERE m.organization_id = d.organization_id
+             AND m.user_id = $2
+        )`,
+    [draftId, userId]
+  );
+  return result.rows[0]?.organization_id ?? null;
 }
