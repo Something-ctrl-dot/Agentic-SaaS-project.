@@ -8,6 +8,9 @@ import { verifyBriefActivity } from './activities/verifyBriefActivity';
 import { webSearchActivity } from './activities/webSearchActivity';
 import { fetchPageActivity } from './activities/fetchPageActivity';
 import { qualifyLeadActivity } from './activities/qualifyLeadActivity';
+import { createAccountActivity } from './activities/createAccountActivity';
+import { createLeadActivity } from './activities/createLeadActivity';
+import { createAgentTaskActivity, updateAgentTaskStateActivity } from './activities/agentTaskActivities';
 import { runDispatcher } from './dispatcher';
 import { runLeaseRecovery } from './dispatcher/leaseRecovery';
 import { runCancellationReconciler } from './dispatcher/cancellationReconciler';
@@ -103,6 +106,10 @@ export async function main(overrides: LifecycleOverrides = {}): Promise<void> {
       webSearchActivity,
       fetchPageActivity,
       qualifyLeadActivity,
+      createAccountActivity,
+      createLeadActivity,
+      createAgentTaskActivity,
+      updateAgentTaskStateActivity,
     },
     maxConcurrentActivityTaskExecutions: MAX_CONCURRENT_ACTIVITIES,
     maxConcurrentWorkflowTaskExecutions: MAX_CONCURRENT_WORKFLOW_TASKS,

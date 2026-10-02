@@ -153,3 +153,11 @@ export function buildRateLimitedResponse(result: RateLimitResult): Response {
     }
   );
 }
+
+export function getAgentRunLimit(): RateLimitConfig {
+  return {
+    limit: parsePositiveInt(process.env.RATE_LIMIT_AGENT_RUN_PER_WINDOW, 5),
+    windowMs:
+      parsePositiveInt(process.env.RATE_LIMIT_AGENT_RUN_WINDOW_SECONDS, 60) * 1000,
+  };
+}

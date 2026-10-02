@@ -6,3 +6,10 @@ export type {
   ResearchCompanyWorkflowInput,
   ResearchCompanyWorkflowOutput,
 } from './researchCompanyWorkflow';
+
+export { agentOrchestrationWorkflow } from './agentOrchestrationWorkflow';
+export type {
+  AgentOrchestrationWorkflowInput,
+  AgentOrchestrationWorkflowOutput,
+  CompanyOutcome,
+} from './agentOrchestrationWorkflow';

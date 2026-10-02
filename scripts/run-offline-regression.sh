@@ -154,6 +154,12 @@ if ! run_stage "Leo qualification tests" "$REPO_ROOT/apps/worker" npx ts-node --
   exit 1
 fi
 
+# ---- Stage 20: Agent orchestration tests -----------------------------------
+if ! run_stage "Agent orchestration tests" "$REPO_ROOT/apps/worker" npx ts-node --transpile-only src/scripts/test-agent-orchestration.ts; then
+  echo "[offline] FAILED at stage: Agent orchestration tests"
+  exit 1
+fi
+
 echo
 echo "=========================================================="
 echo "=== OFFLINE REGRESSION: ALL PASS ==="

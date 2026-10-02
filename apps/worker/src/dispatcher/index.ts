@@ -230,6 +230,21 @@ export async function processOutboxEvent(event: OutboxEvent, workerId: string): 
     }
     workflowName = 'researchCompanyWorkflow';
     workflowArgs = [{ ...commonContext, companyName }];
+  } else if ((refreshed.workflow_kind as string) === 'agent_orchestration') {
+    const prompt =
+      inputRecord && typeof inputRecord.prompt === 'string'
+        ? inputRecord.prompt
+        : null;
+    if (!prompt) {
+      log('error', 'agent_orchestration task missing prompt in input', { eventId, taskId });
+      const ok = await markOutboxFailed(eventId, workerId);
+      if (ok) {
+        await safeTransitionTaskFailed(taskId, orgId);
+      }
+      return;
+    }
+    workflowName = 'agentOrchestrationWorkflow';
+    workflowArgs = [{ ...commonContext, prompt }];
   } else {
     workflowName = 'pingWorkflow';
     workflowArgs = [commonContext];
