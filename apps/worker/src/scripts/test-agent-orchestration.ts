@@ -168,21 +168,22 @@ function main(): void {
   // ---- STAGE / AGENT ALLOWLIST (18-19) ----
   {
     const ok =
-      SAM_STAGES.length === 3 &&
+      SAM_STAGES.length === 4 &&
       SAM_STAGES[0] === 'discovery' &&
       SAM_STAGES[1] === 'aria' &&
-      SAM_STAGES[2] === 'leo';
-    record('18. fixed stage order (discovery → aria → leo)', ok, JSON.stringify(SAM_STAGES));
+      SAM_STAGES[2] === 'leo' &&
+      SAM_STAGES[3] === 'kai';
+    record('18. fixed stage order (discovery → aria → leo → kai)', ok, JSON.stringify(SAM_STAGES));
   }
   {
     const ok =
-      SAM_ALLOWED_AGENTS.length === 3 &&
+      SAM_ALLOWED_AGENTS.length === 4 &&
       SAM_ALLOWED_AGENTS.includes('sam') &&
       SAM_ALLOWED_AGENTS.includes('aria') &&
       SAM_ALLOWED_AGENTS.includes('leo') &&
-      !SAM_ALLOWED_AGENTS.includes('kai' as never) &&
+      SAM_ALLOWED_AGENTS.includes('kai') &&
       !SAM_ALLOWED_AGENTS.includes('maya' as never);
-    record('19. allowed agents are exactly sam/aria/leo', ok, JSON.stringify(SAM_ALLOWED_AGENTS));
+    record('19. allowed agents are exactly sam/aria/leo/kai', ok, JSON.stringify(SAM_ALLOWED_AGENTS));
   }
 
   // ---- DISCOVERY QUERIES (20-21) ----
@@ -207,10 +208,38 @@ function main(): void {
   const wfSrc = fs.existsSync(WF_PATH) ? fs.readFileSync(WF_PATH, 'utf8') : '';
 
   {
+    // V2-D: Kai is a legitimate stage now. Maya is still forbidden.
     const hasKai = /['"]kai['"]/.test(wfSrc);
     const hasMaya = /['"]maya['"]/.test(wfSrc);
-    const ok = !hasKai && !hasMaya;
-    record('22. no kai or maya reference in workflow', ok, `hasKai=${hasKai} hasMaya=${hasMaya}`);
+    const kaiInvoked = /retrieveProductChunksActivity|assessProductFitActivity/.test(wfSrc);
+    const ok = hasKai && !hasMaya && kaiInvoked;
+    record(
+      '22. Kai is a legitimate stage; Maya is forbidden',
+      ok,
+      `hasKai=${hasKai} hasMaya=${hasMaya} kaiInvoked=${kaiInvoked}`
+    );
+  }
+
+  {
+    // V2-D: Kai must be invoked only inside the qualified branch.
+    const qualifiedGuard = /qual\.status\s*===\s*'qualified'/.test(wfSrc);
+    const kaiAfterLeo = /qualifyLeadActivity[\s\S]{0,4000}retrieveProductChunksActivity/.test(wfSrc);
+    const ok = qualifiedGuard && kaiAfterLeo;
+    record(
+      '22b. Kai runs only for qualified leads and after Leo',
+      ok,
+      `qualifiedGuard=${qualifiedGuard} kaiAfterLeo=${kaiAfterLeo}`
+    );
+  }
+
+  {
+    // V2-D: Kai must not run for rejected or review branches.
+    const kaiInsideQualified = /if\s*\(\s*qual\.status\s*===\s*'qualified'\s*\)\s*\{[\s\S]{0,5000}assessProductFitActivity/.test(wfSrc);
+    record(
+      '22c. Kai invocation is scoped inside the qualified branch',
+      kaiInsideQualified,
+      `kaiInsideQualified=${kaiInsideQualified}`
+    );
   }
   {
     const writesApprovals = /app\.approvals/.test(wfSrc);

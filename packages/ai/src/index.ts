@@ -88,3 +88,6 @@ export { BraveSearchProvider } from './tools/search';
 export type { BraveSearchProviderConfig } from './tools/search';
 
 export * from './qualification';
+
+export * from './embeddings';
+export * from './product_fit';

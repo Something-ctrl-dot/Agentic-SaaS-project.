@@ -14,10 +14,10 @@ export const MAX_LOCATIONS = 5;
 export const MAX_CANDIDATE_NAME_LENGTH = 120;
 
 /** Fixed deterministic stage list for V2-C. Sam cannot deviate from this order. */
-export const SAM_STAGES = ['discovery', 'aria', 'leo'] as const;
+export const SAM_STAGES = ['discovery', 'aria', 'leo', 'kai'] as const;
 
 /** Agents Sam is structurally permitted to invoke in V2-C. */
-export const SAM_ALLOWED_AGENTS = ['sam', 'aria', 'leo'] as const;
+export const SAM_ALLOWED_AGENTS = ['sam', 'aria', 'leo', 'kai'] as const;
 
 export interface AgentIntent {
   count: number;
@@ -192,4 +192,26 @@ export function extractDomain(url: string): string | null {
   } catch {
     return null;
   }
+}
+
+
+/**
+ * V2-D: builds a deterministic query string for Kai's retrieval step.
+ * Uses company name + Leo rationale, bounded to MAX_QUERY_CHARS. No LLM.
+ */
+export const PRODUCT_FIT_MAX_QUERY_CHARS = 1500;
+
+export function buildProductFitQuery(
+  companyName: string,
+  leadRationale: string | null | undefined
+): string {
+  const parts: string[] = [];
+  if (companyName) parts.push(companyName.trim());
+  if (leadRationale && leadRationale.trim().length > 0) {
+    parts.push(leadRationale.trim());
+  }
+  const joined = parts.join(' | ');
+  return joined.length > PRODUCT_FIT_MAX_QUERY_CHARS
+    ? joined.slice(0, PRODUCT_FIT_MAX_QUERY_CHARS)
+    : joined;
 }

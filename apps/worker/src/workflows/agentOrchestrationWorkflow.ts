@@ -30,6 +30,8 @@ import type * as createAccount from '../activities/createAccountActivity';
 import type * as createLead from '../activities/createLeadActivity';
 import type * as agentTask from '../activities/agentTaskActivities';
 import type * as qualifyLead from '../activities/qualifyLeadActivity';
+import type * as retrieveChunks from '../activities/retrieveProductChunksActivity';
+import type * as assessFit from '../activities/assessProductFitActivity';
 
 import type { Claim, FetchPageOutput } from '@agentic/ai';
 
@@ -40,6 +42,7 @@ import {
   dedupeAndLimitCandidates,
   buildEvidenceFromClaims,
   buildAriaQueriesForCompany,
+  buildProductFitQuery,
   extractDomain,
   type AgentIntent,
   type DiscoveredCandidate,
@@ -136,6 +139,28 @@ const { qualifyLeadActivity } = proxyActivities<typeof qualifyLead>({
   },
 });
 
+const { retrieveProductChunksActivity } =
+  proxyActivities<typeof retrieveChunks>({
+    startToCloseTimeout: '60 seconds',
+    retry: {
+      maximumAttempts: 2,
+      initialInterval: '2 seconds',
+      maximumInterval: '15 seconds',
+      backoffCoefficient: 2,
+    },
+  });
+
+const { assessProductFitActivity } =
+  proxyActivities<typeof assessFit>({
+    startToCloseTimeout: '120 seconds',
+    retry: {
+      maximumAttempts: 2,
+      initialInterval: '2 seconds',
+      maximumInterval: '15 seconds',
+      backoffCoefficient: 2,
+    },
+  });
+
 // ---------------- contract ----------------
 
 export interface AgentOrchestrationWorkflowInput {
@@ -156,6 +181,12 @@ export interface CompanyOutcome {
     status: 'rejected' | 'review' | 'qualified';
     score: number;
     rationale: string;
+  } | null;
+  productFit: {
+    status: 'completed' | 'refused' | 'failed' | 'skipped';
+    productFitId: string | null;
+    citationCount: number;
+    failureReason: string | null;
   } | null;
   failureReason: string | null;
 }
@@ -279,6 +310,7 @@ async function runCompanyStage(args: {
         accountId,
         leadId,
         qualification: null,
+        productFit: null,
         failureReason: 'no claims extracted',
       };
     }
@@ -312,6 +344,91 @@ async function runCompanyStage(args: {
       payload: { status: qual.status, score: qual.score },
     });
 
+    // V2-D: Kai runs ONLY when Leo routed the lead to 'qualified'.
+    let productFitOutcome: CompanyOutcome['productFit'] = null;
+    if (qual.status === 'qualified') {
+      let kaiTaskId: string | null = null;
+      try {
+        const kaiTask = await createAgentTaskActivity({
+          organizationId: input.organizationId,
+          taskId: input.taskId,
+          agent: 'kai',
+          state: 'running',
+          payload: { company: candidate.companyName, leadId: lead.id },
+        });
+        kaiTaskId = kaiTask.id;
+
+        const query = buildProductFitQuery(candidate.companyName, qual.rationale);
+        const chunks = await retrieveProductChunksActivity({
+          organizationId: input.organizationId,
+          taskId: input.taskId,
+          query,
+        });
+
+        const productFit = await assessProductFitActivity({
+          organizationId: input.organizationId,
+          leadId: lead.id,
+          account: {
+            name: candidate.companyName,
+            domain: extractDomain(candidate.sourceUrl),
+            location: null,
+            industry: null,
+          },
+          leadRationale: qual.rationale,
+          query,
+          retrievedChunks: chunks,
+        });
+
+        await updateAgentTaskStateActivity({
+          id: kaiTaskId,
+          organizationId: input.organizationId,
+          state: 'completed',
+          payload: {
+            refused: productFit.refused,
+            citationCount: productFit.citations.length,
+          },
+        });
+
+        productFitOutcome = {
+          status: productFit.refused ? 'refused' : 'completed',
+          productFitId: productFit.productFitId,
+          citationCount: productFit.citations.length,
+          failureReason: null,
+        };
+      } catch (kaiErr) {
+        if (isCancellation(kaiErr)) {
+          if (kaiTaskId) {
+            try {
+              await updateAgentTaskStateActivity({
+                id: kaiTaskId,
+                organizationId: input.organizationId,
+                state: 'failed',
+                payload: { reason: 'cancelled' },
+              });
+            } catch { /* best-effort */ }
+          }
+          throw kaiErr;
+        }
+        const kaiMsg = kaiErr instanceof Error ? kaiErr.message : String(kaiErr);
+        if (kaiTaskId) {
+          try {
+            await updateAgentTaskStateActivity({
+              id: kaiTaskId,
+              organizationId: input.organizationId,
+              state: 'failed',
+              payload: { reason: kaiMsg.slice(0, 500) },
+            });
+          } catch { /* best-effort */ }
+        }
+        productFitOutcome = {
+          status: 'failed',
+          productFitId: null,
+          citationCount: 0,
+          failureReason: kaiMsg.slice(0, 500),
+        };
+      }
+    }
+
     return {
       companyName: candidate.companyName,
       status: 'completed',
@@ -322,6 +439,7 @@ async function runCompanyStage(args: {
         score: qual.score,
         rationale: qual.rationale,
       },
+      productFit: productFitOutcome,
       failureReason: null,
     };
   } catch (err) {
@@ -378,6 +496,7 @@ async function runCompanyStage(args: {
       accountId,
       leadId,
       qualification: null,
+      productFit: null,
       failureReason: msg.slice(0, 500),
     };
   }

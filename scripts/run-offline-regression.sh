@@ -160,6 +160,12 @@ if ! run_stage "Agent orchestration tests" "$REPO_ROOT/apps/worker" npx ts-node 
   exit 1
 fi
 
+# ---- Stage 21: Kai product-fit tests ---------------------------------------
+if ! run_stage "Kai product-fit tests" "$REPO_ROOT/apps/worker" npx ts-node --transpile-only src/scripts/test-kai-product-fit.ts; then
+  echo "[offline] FAILED at stage: Kai product-fit tests"
+  exit 1
+fi
+
 echo
 echo "=========================================================="
 echo "=== OFFLINE REGRESSION: ALL PASS ==="

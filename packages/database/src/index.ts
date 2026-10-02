@@ -29,3 +29,5 @@ export * from './repositories/productFitRepository';
 export * from './repositories/outreachDraftRepository';
 export * from './repositories/approvalRepository';
 export * from './repositories/agentTaskRepository';
+
+export * from './repositories/productChunkRepository';
