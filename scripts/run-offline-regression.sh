@@ -172,6 +172,12 @@ if ! run_stage "Maya outreach tests" "$REPO_ROOT/apps/worker" npx ts-node --tran
   exit 1
 fi
 
+# ---- Stage 23: Outreach approval tests -------------------------------------
+if ! run_stage "Outreach approval tests" "$REPO_ROOT/apps/worker" npx ts-node --transpile-only src/scripts/test-outreach-approval.ts; then
+  echo "[offline] FAILED at stage: Outreach approval tests"
+  exit 1
+fi
+
 echo
 echo "=========================================================="
 echo "=== OFFLINE REGRESSION: ALL PASS ==="

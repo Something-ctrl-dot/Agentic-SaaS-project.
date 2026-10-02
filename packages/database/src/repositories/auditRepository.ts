@@ -21,6 +21,8 @@ import { withTenantContext } from '../transaction';
  *   research.company.requested   -> research.company.requested:${taskId}
  *   rate_limit.rejected          -> rate_limit.rejected:${requestId}
  *   concurrency_limit.rejected   -> concurrency_limit.rejected:${requestId}
+ *   outreach.draft.approved      -> outreach.draft.approved:${draftId}
+ *   outreach.draft.rejected      -> outreach.draft.rejected:${draftId}
  *
  * `deriveLogicalEventKey()` below is the single source of truth for callers.
  *
@@ -39,7 +41,9 @@ export type AuditEventType =
   | 'task.failed'
   | 'research.company.requested'
   | 'rate_limit.rejected'
-  | 'concurrency_limit.rejected';
+  | 'concurrency_limit.rejected'
+  | 'outreach.draft.approved'
+  | 'outreach.draft.rejected';
 
 export interface AuditMetadata {
   [key: string]: string | number | boolean | null | undefined;
@@ -328,6 +332,7 @@ export interface DeriveLogicalEventKeyInput {
   taskId?: string;
   requestId?: string;
   version?: number;
+  draftId?: string;
 }
 
 function requireField(
@@ -376,5 +381,9 @@ export function deriveLogicalEventKey(input: DeriveLogicalEventKeyInput): string
       return `rate_limit.rejected:${requireField(input.requestId, 'requestId', input.eventType)}`;
     case 'concurrency_limit.rejected':
       return `concurrency_limit.rejected:${requireField(input.requestId, 'requestId', input.eventType)}`;
+    case 'outreach.draft.approved':
+      return `outreach.draft.approved:${requireField(input.draftId, 'draftId', input.eventType)}`;
+    case 'outreach.draft.rejected':
+      return `outreach.draft.rejected:${requireField(input.draftId, 'draftId', input.eventType)}`;
   }
 }
