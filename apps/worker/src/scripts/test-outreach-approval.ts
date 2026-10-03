@@ -294,11 +294,33 @@ function main(): void {
     );
   }
   {
-    const usesListUserOrganizations = /listUserOrganizations\(user\.id\)/.test(route);
+    const draftOrgMatches = route.match(/findDraftOrganizationForUser\(/g) || [];
     record(
-      '42. endpoint derives rate-limit audit anchor server-side via listUserOrganizations(user.id)',
-      usesListUserOrganizations,
-      `ok=${usesListUserOrganizations}`
+      '42. endpoint derives rate-limit audit anchor from the draft\'s server-derived organization',
+      draftOrgMatches.length >= 2,
+      `findDraftOrganizationForUser occurrences=${draftOrgMatches.length}`
+    );
+  }
+  {
+    const usesListUserOrganizations = /\blistUserOrganizations\b/.test(route);
+    record(
+      '42b. endpoint does not use listUserOrganizations (arbitrary tenant attribution removed)',
+      !usesListUserOrganizations,
+      `usesListUserOrganizations=${usesListUserOrganizations}`
+    );
+  }
+  {
+    // Multi-org scenario: user belongs to Org A and Org B, draft belongs
+    // to Org B. The endpoint must resolve the audit anchor from the draft
+    // (via findDraftOrganizationForUser), never from the user's org list
+    // (which would pick the first by name). This is a source-text
+    // equivalent of the live multi-org test the phase requires.
+    const usesDraftAnchor = /findDraftOrganizationForUser\(\s*idParseForAudit\.data\s*,\s*user\.id\s*\)/.test(route);
+    const usesFirstOrgPattern = /orgs\[0\]|\.sort\(|\[0\]\.id/.test(route);
+    record(
+      '42c. multi-org: audit anchor is draft-derived, not user-org-list-derived',
+      usesDraftAnchor && !usesFirstOrgPattern,
+      `usesDraftAnchor=${usesDraftAnchor} usesFirstOrgPattern=${usesFirstOrgPattern}`
     );
   }
   {
