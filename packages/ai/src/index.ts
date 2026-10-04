@@ -94,3 +94,12 @@ export * from './product_fit';
 
 export * from './outreach';
 export { serializeRunArtifact } from './evaluation/serializer';
+
+export { compareEvaluations } from './evaluation/comparator';
+export type {
+  SignalDirection,
+  ComparisonDifference,
+  ComparisonResult,
+  CaseToleranceConfig,
+  ComparatorConfig,
+} from './evaluation/comparator';
