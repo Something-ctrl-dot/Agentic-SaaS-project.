@@ -23,12 +23,14 @@
 import { Pool } from 'pg';
 import { LIVE_CASES } from './live-fixtures/evaluation-live-cases';
 import type { LiveCase } from './live-fixtures/evaluation-live-cases';
-import { evaluate, EVALUATOR_VERSION, DEFAULT_VERIFY_CONFIG } from '@agentic/ai';
+import { LIVE_BASELINES } from './live-fixtures/evaluation-live-baselines';
+import { evaluate, EVALUATOR_VERSION, DEFAULT_VERIFY_CONFIG, compareEvaluations } from '@agentic/ai';
 import type {
   CaseDefinition,
   RunArtifact,
   EvaluationResult,
   VerifyBriefConfig,
+  ComparisonResult,
 } from '@agentic/ai';
 
 const superuserPool = new Pool({
@@ -94,6 +96,7 @@ interface CaseReport {
   contracts?: { name: string; pass: boolean; detail: string }[];
   signals?: { name: string; value: unknown; unit: string }[];
   evaluatorVersion?: string;
+  comparison?: ComparisonResult;
 }
 
 // ---------------------------------------------------------------------------
@@ -397,6 +400,21 @@ async function runCase(
     };
   }
 
+  // V2-G.6: informational comparison against static live baseline.
+  // Default signal direction is 'neutral' so live signal movement is
+  // reported as informational only — never as a soft regression or an
+  // improvement — unless a per-case override explicitly says otherwise.
+  const baseline = LIVE_BASELINES[liveCase.caseDef.caseId];
+  if (baseline) {
+    baseReport.comparison = compareEvaluations(baseline, result, {
+      signalDirection: 'neutral',
+    });
+  } else {
+    console.log(
+      '[E4] no baseline for case ' + liveCase.caseDef.caseId + '; comparison skipped'
+    );
+  }
+
   baseReport.hardContractResult = result.overallHardPass ? 'PASS' : 'FAIL';
   baseReport.contracts = result.hardContractResults;
   baseReport.signals = result.signalResults.map((s) => ({
@@ -433,6 +451,13 @@ function printReport(r: CaseReport): void {
     for (const c of r.contracts) {
       console.log('    [' + (c.pass ? 'PASS' : 'FAIL') + '] ' + c.name + ': ' + c.detail);
     }
+  }
+  if (r.comparison) {
+    console.log('  comparison (informational):');
+    console.log('    hardFailures:     ' + r.comparison.hardFailures.length);
+    console.log('    softRegressions:  ' + r.comparison.softRegressions.length);
+    console.log('    improvements:     ' + r.comparison.improvements.length);
+    console.log('    informational:    ' + r.comparison.informational.length);
   }
   if (r.error) {
     console.log('  error:              ' + r.error);
