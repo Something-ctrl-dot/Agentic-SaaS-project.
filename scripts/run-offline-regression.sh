@@ -81,6 +81,11 @@ if ! run_stage "E1 evaluation artifact serializer tests" "$REPO_ROOT/apps/worker
   exit 1
 fi
 
+if ! run_stage "E3 controlled fixture runner tests" "$REPO_ROOT/apps/worker" npx ts-node --transpile-only src/scripts/test-evaluation-fixture-runner.ts; then
+  echo "[offline] FAILED at stage: E3 controlled fixture runner tests"
+  exit 1
+fi
+
 # ---- Stage 7: SEARCH provider selector + adapter tests ---------------------
 if ! run_stage "SEARCH provider tests" "$REPO_ROOT/apps/worker" npx ts-node --transpile-only src/scripts/test-search-provider.ts; then
   echo "[offline] FAILED at stage: SEARCH provider tests"
