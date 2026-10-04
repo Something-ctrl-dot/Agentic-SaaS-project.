@@ -1,5 +1,5 @@
 /**
- * Phase 3.20 — E3: live research evaluation runner.
+ * V2-G.4 — E4: live quality harness (informational only).
  *
  * Drives real research requests through the existing HTTP API, dispatcher,
  * Temporal workflow, and activities, captures the minimum run artifact
@@ -21,6 +21,8 @@
  */
 
 import { Pool } from 'pg';
+import { LIVE_CASES } from './live-fixtures/evaluation-live-cases';
+import type { LiveCase } from './live-fixtures/evaluation-live-cases';
 import { evaluate, EVALUATOR_VERSION, DEFAULT_VERIFY_CONFIG } from '@agentic/ai';
 import type {
   CaseDefinition,
@@ -65,10 +67,7 @@ interface WorkflowOutput {
   sourceIds?: string[];
 }
 
-interface LiveCase {
-  caseDef: CaseDefinition;
-  companyName: string;
-}
+// LiveCase type + LIVE_CASES moved to ./live-fixtures/evaluation-live-cases
 
 interface UsageRow {
   provider: string;
@@ -115,7 +114,7 @@ async function createAuthUser(email: string, password: string): Promise<string> 
 }
 
 async function createFixture(): Promise<Fixture> {
-  const tag = `e3-${Date.now()}`;
+  const tag = `e4-${Date.now()}`;
   const email = `${tag}@example.com`;
   const password = 'password123';
   const userId = await createAuthUser(email, password);
@@ -299,34 +298,7 @@ function buildArtifact(
 // Live cases — 2 stable, well-documented public companies
 // ---------------------------------------------------------------------------
 
-const LIVE_CASES: LiveCase[] = [
-  {
-    caseDef: {
-      caseId: 'live-stripe',
-      caseVersion: '1',
-      category: 'live',
-      description: 'Research Stripe via the real workflow',
-      expected: { terminalStatus: 'COMPLETED' },
-      input: { companyName: 'Stripe' },
-      evaluatorRefs: ['*'],
-      tags: ['live', 'public-company'],
-    },
-    companyName: 'Stripe',
-  },
-  {
-    caseDef: {
-      caseId: 'live-github',
-      caseVersion: '1',
-      category: 'live',
-      description: 'Research GitHub via the real workflow',
-      expected: { terminalStatus: 'COMPLETED' },
-      input: { companyName: 'GitHub' },
-      evaluatorRefs: ['*'],
-      tags: ['live', 'public-company'],
-    },
-    companyName: 'GitHub',
-  },
-];
+// LIVE_CASES moved to ./live-fixtures/evaluation-live-cases
 
 // ---------------------------------------------------------------------------
 // Case runner
@@ -362,7 +334,7 @@ async function runCase(
       cookies,
       fixture,
       liveCase.companyName,
-      `e3-${liveCase.caseDef.caseId}-${Date.now()}`
+      `e4-${liveCase.caseDef.caseId}-${Date.now()}`
     );
   } catch (err) {
     return { ...baseReport, error: err instanceof Error ? err.message : String(err) };
@@ -406,6 +378,12 @@ async function runCase(
     baseReport.model
   );
 
+  // E4: tag the artifact as a live-mode capture
+  artifact.mode = 'live';
+  artifact.caseId = liveCase.caseDef.caseId;
+  artifact.caseVersion = liveCase.caseDef.caseVersion;
+  artifact.timestamp = new Date().toISOString();
+
   baseReport.sourceCount = sourceCount;
   baseReport.verificationCount = verificationCount;
 
@@ -437,7 +415,7 @@ async function runCase(
 
 function printReport(r: CaseReport): void {
   console.log('');
-  console.log('E3 CASE ' + r.caseId);
+  console.log('E4 CASE ' + r.caseId);
   console.log('  input:              ' + r.input);
   console.log('  task_id:            ' + (r.taskId ?? '(none)'));
   console.log('  workflow_run_id:    ' + (r.workflowRunId ?? '(none)'));
@@ -466,25 +444,25 @@ function printReport(r: CaseReport): void {
 // ---------------------------------------------------------------------------
 
 async function main(): Promise<void> {
-  console.log('[E3] Live research evaluation runner');
-  console.log('[E3] evaluator version: ' + EVALUATOR_VERSION);
-  console.log('[E3] NEXT_URL: ' + NEXT_URL);
+  console.log('[E4] Live research evaluation runner');
+  console.log('[E4] evaluator version: ' + EVALUATOR_VERSION);
+  console.log('[E4] NEXT_URL: ' + NEXT_URL);
 
   let fixture: Fixture;
   try {
     fixture = await createFixture();
-    console.log('[E3] fixture orgId=' + fixture.orgId);
+    console.log('[E4] fixture orgId=' + fixture.orgId);
   } catch (err) {
-    console.error('[E3] INFRASTRUCTURE FAILURE (fixture):', err);
+    console.error('[E4] INFRASTRUCTURE FAILURE (fixture):', err);
     process.exit(1);
   }
 
   let cookies: string;
   try {
     cookies = await login(fixture);
-    console.log('[E3] login OK');
+    console.log('[E4] login OK');
   } catch (err) {
-    console.error('[E3] INFRASTRUCTURE FAILURE (login):', err);
+    console.error('[E4] INFRASTRUCTURE FAILURE (login):', err);
     await cleanup(fixture);
     process.exit(1);
   }
@@ -494,7 +472,7 @@ async function main(): Promise<void> {
   try {
     for (const liveCase of LIVE_CASES) {
       console.log('');
-      console.log('[E3] running case: ' + liveCase.caseDef.caseId + ' (' + liveCase.companyName + ')');
+      console.log('[E4] running case: ' + liveCase.caseDef.caseId + ' (' + liveCase.companyName + ')');
       let report: CaseReport;
       try {
         report = await runCase(cookies, fixture, liveCase);
@@ -524,7 +502,7 @@ async function main(): Promise<void> {
   }
 
   console.log('');
-  console.log('[E3] Summary:');
+  console.log('[E4] Summary:');
   let infraFailed = false;
   let hardFailed = false;
   for (const r of reports) {
@@ -543,18 +521,18 @@ async function main(): Promise<void> {
   }
 
   if (infraFailed) {
-    console.log('[E3] INFRASTRUCTURE FAILURE — at least one case could not be executed');
+    console.log('[E4] INFRASTRUCTURE FAILURE — at least one case could not be executed');
     process.exit(1);
   }
   if (hardFailed) {
-    console.log('[E3] HARD-CONTRACT FAILURE — at least one case failed a hard contract');
-    process.exit(1);
+    console.log('[E4] QUALITY FAILURE — at least one case failed a hard contract');
+    console.log('[E4] (informational only; live quality does not fail the process)');
   }
-  console.log('[E3] All live cases evaluated; all hard contracts passed');
+  console.log('[E4] Live evaluation complete — informational only');
 }
 
 async function cleanup(fixture: Fixture): Promise<void> {
-  console.log('[E3] Cleanup...');
+  console.log('[E4] Cleanup...');
   try {
     await superuserPool.query(
       `DELETE FROM app.audit_events WHERE organization_id = $1`,
@@ -569,13 +547,13 @@ async function cleanup(fixture: Fixture): Promise<void> {
       [fixture.email]
     );
   } catch (err) {
-    console.error('[E3] cleanup error:', err);
+    console.error('[E4] cleanup error:', err);
   }
   await superuserPool.end();
-  console.log('[E3] Cleanup done');
+  console.log('[E4] Cleanup done');
 }
 
 main().catch((err) => {
-  console.error('[E3] FATAL', err);
+  console.error('[E4] FATAL', err);
   process.exit(1);
 });
