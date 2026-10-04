@@ -93,3 +93,4 @@ export * from './embeddings';
 export * from './product_fit';
 
 export * from './outreach';
+export { serializeRunArtifact } from './evaluation/serializer';
