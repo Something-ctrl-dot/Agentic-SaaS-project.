@@ -39,7 +39,7 @@ const superuserPool = new Pool({
 
 const NEXT_URL = process.env.NEXT_URL || 'http://localhost:3000';
 const POLL_INTERVAL_MS = 3000;
-const POLL_TIMEOUT_MS = 5 * 60 * 1000;
+const POLL_TIMEOUT_MS = 10 * 60 * 1000;
 const TERMINAL_STATUSES = new Set(['COMPLETED', 'FAILED', 'CANCELLED']);
 
 // ---------------------------------------------------------------------------
