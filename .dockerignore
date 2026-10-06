@@ -1,0 +1,36 @@
+# Dependencies
+node_modules
+**/node_modules
+
+# Build outputs
+**/.next
+**/dist
+**/build
+
+# Version control
+.git
+.gitignore
+.gitattributes
+
+# CI
+.github
+
+# Secrets / env
+.env
+.env.*
+!.env.example
+
+# Logs
+*.log
+npm-debug.log*
+yarn-error.log*
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode
+.idea
+
+# Local scratch
+tmp
+*.tsbuildinfo

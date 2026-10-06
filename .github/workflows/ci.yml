@@ -1,0 +1,55 @@
+# V2-H.2 — deterministic validation pipeline.
+#
+# Gates:
+#   - install dependencies (npm ci, same lockfile as local dev)
+#   - typecheck packages/ai, apps/worker, apps/web
+#   - full offline regression (scripts/run-offline-regression.sh)
+#
+# Explicitly excluded (per phase scope):
+#   - live E4, Stripe, GitHub, provider calls
+#   - production secrets
+#   - Docker image build (deferred to a follow-up workflow)
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck packages/ai
+        run: npx tsc --noEmit
+        working-directory: packages/ai
+
+      - name: Typecheck apps/worker
+        run: npx tsc --noEmit
+        working-directory: apps/worker
+
+      - name: Typecheck apps/web
+        run: npx tsc --noEmit
+        working-directory: apps/web
+
+      - name: Offline regression
+        run: bash scripts/run-offline-regression.sh
