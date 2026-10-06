@@ -48,6 +48,39 @@ const TERMINAL_STATUSES = new Set(['COMPLETED', 'FAILED', 'CANCELLED']);
 // Does NOT change POLL_TIMEOUT_MS.
 const CANCELLATION_GRACE_MS = 60_000;
 
+// V2-G.28: pure lifecycle decision helper. Centralizes the rule for
+// "may cleanup proceed after a polling timeout?" so a deterministic
+// fault-injection regression can exercise it without any I/O.
+// No side effects, no clock, no env reads.
+export interface LifecycleDecision {
+  cleanupAllowed: boolean;
+  cleanupDeferred: boolean;
+  cleanupReason: string | null;
+}
+
+export function decideLifecycleOutcome(input: {
+  timeoutReached: boolean;
+  cancelRequestOk: boolean;
+  converged: boolean;
+}): LifecycleDecision {
+  // No timeout: normal COMPLETED/FAILED terminal path. Cleanup always allowed.
+  if (!input.timeoutReached) {
+    return { cleanupAllowed: true, cleanupDeferred: false, cleanupReason: null };
+  }
+  // Timeout + cancellation converged to a terminal state: safe to cleanup.
+  if (input.converged) {
+    return { cleanupAllowed: true, cleanupDeferred: false, cleanupReason: null };
+  }
+  // Timeout + not converged: forbid cleanup, preserve fixture.
+  return {
+    cleanupAllowed: false,
+    cleanupDeferred: true,
+    cleanupReason: input.cancelRequestOk
+      ? 'task did not reach terminal status within cancellation grace period'
+      : 'cancellation request did not produce a confirmable terminal state',
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -668,18 +701,40 @@ async function runCase(
       } catch {
         // keep previously captured value
       }
-      baseReport.cleanupDeferred = false;
-      baseReport.cleanupReason = null;
+      {
+        const decision = decideLifecycleOutcome({
+          timeoutReached: true,
+          cancelRequestOk: cancelOk,
+          converged: true,
+        });
+        if (decision.cleanupDeferred) {
+          baseReport.cleanupDeferred = true;
+          baseReport.cleanupReason = decision.cleanupReason;
+        } else {
+          baseReport.cleanupDeferred = false;
+          baseReport.cleanupReason = null;
+        }
+      }
       console.warn(
         '[E4] lifecycle safety: cancellation converged to terminal status ' +
           converged.status + '; cleanup will proceed'
       );
     } else {
       baseReport.cancellationConverged = false;
-      baseReport.cleanupDeferred = true;
-      baseReport.cleanupReason = cancelOk
-        ? 'task did not reach terminal status within cancellation grace period'
-        : 'cancellation request did not produce a confirmable terminal state';
+      {
+        const decision = decideLifecycleOutcome({
+          timeoutReached: true,
+          cancelRequestOk: cancelOk,
+          converged: false,
+        });
+        if (decision.cleanupDeferred) {
+          baseReport.cleanupDeferred = true;
+          baseReport.cleanupReason = decision.cleanupReason;
+        } else {
+          baseReport.cleanupDeferred = false;
+          baseReport.cleanupReason = null;
+        }
+      }
       console.warn(
         '[E4] lifecycle safety: cleanup DEFERRED — ' + baseReport.cleanupReason
       );
@@ -1023,7 +1078,15 @@ async function cleanup(fixture: Fixture): Promise<void> {
   console.log('[E4] Cleanup done');
 }
 
-main().catch((err) => {
-  console.error('[E4] FATAL', err);
-  process.exit(1);
-});
+// V2-G.28: auto-run only when this file is the process entry point.
+// Importing this module from a test must not start the live E4 harness.
+if (
+  typeof require !== "undefined" &&
+  typeof module !== "undefined" &&
+  require.main === module
+) {
+  main().catch((err) => {
+    console.error('[E4] FATAL', err);
+    process.exit(1);
+  });
+}
