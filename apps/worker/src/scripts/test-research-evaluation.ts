@@ -563,6 +563,12 @@ async function cleanup(fixture: Fixture): Promise<void> {
       `DELETE FROM app.audit_events WHERE organization_id = $1`,
       [fixture.orgId]
     );
+    // V2-G.13: llm_usage has no ON DELETE CASCADE on organization_id,
+    // so it must be removed before the organization row.
+    await superuserPool.query(
+      `DELETE FROM app.llm_usage WHERE organization_id = $1`,
+      [fixture.orgId]
+    );
     await superuserPool.query(
       `DELETE FROM app.organizations WHERE id = $1`,
       [fixture.orgId]
