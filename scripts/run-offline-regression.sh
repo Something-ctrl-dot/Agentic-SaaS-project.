@@ -116,6 +116,11 @@ if ! run_stage "V2G20 E4 error observability regression tests" "$REPO_ROOT/apps/
   exit 1
 fi
 
+if ! run_stage "V2G21 E4 report-shape regression tests" "$REPO_ROOT/apps/worker" npx ts-node --transpile-only src/scripts/test-e4-report-shape.ts; then
+  echo "[offline] FAILED at stage: V2G21 E4 report-shape regression tests"
+  exit 1
+fi
+
 # ---- Stage 7: SEARCH provider selector + adapter tests ---------------------
 if ! run_stage "SEARCH provider tests" "$REPO_ROOT/apps/worker" npx ts-node --transpile-only src/scripts/test-search-provider.ts; then
   echo "[offline] FAILED at stage: SEARCH provider tests"

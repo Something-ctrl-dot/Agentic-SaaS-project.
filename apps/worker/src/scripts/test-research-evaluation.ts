@@ -20,6 +20,8 @@
  * Never prints raw source text, prompts, or model responses.
  */
 
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { Pool } from 'pg';
 import { LIVE_CASES } from './live-fixtures/evaluation-live-cases';
 import type { LiveCase } from './live-fixtures/evaluation-live-cases';
@@ -80,6 +82,13 @@ interface UsageRow {
   estimated_cost: string | null;
 }
 
+interface UsageSummaryEntry {
+  provider: string;
+  model: string;
+  totalTokens: number | null;
+  estimatedCost: number | null;
+}
+
 interface CaseReport {
   caseId: string;
   input: string;
@@ -105,6 +114,22 @@ interface CaseReport {
    * Printed in the E4 CASE block for diagnostic traceability.
    */
   taskErrorMessage?: string | null;
+  /**
+   * V2-G.21: per-case timing. Milliseconds since epoch, consistent with
+   * existing Date.now() usage. A field is null when the timing point
+   * genuinely does not exist for that case outcome.
+   */
+  postedAt: number | null;
+  firstPollAt: number | null;
+  terminalAt: number | null;
+  pollDurationMs: number | null;
+  totalDurationMs: number | null;
+  /**
+   * V2-G.21: safe structured summary of provider/model/token/cost rows
+   * already available from readUsage(). Never contains credentials,
+   * headers, prompts, or raw env values.
+   */
+  usageSummary: UsageSummaryEntry[] | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -265,6 +290,84 @@ async function readTaskError(taskId: string): Promise<string | null> {
   return r.rows[0]?.error_message ?? null;
 }
 
+/**
+ * V2-G.21: resolve which LIVE_CASES to run based on the E4_CASES env var.
+ * - Absent or empty: run all LIVE_CASES (existing behavior).
+ * - Comma-separated case IDs: run ONLY those, in original LIVE_CASES order.
+ * - Unknown case ID: throw so main() exits non-zero BEFORE any fixture work.
+ */
+function resolveSelectedCases(): LiveCase[] {
+  const raw = process.env.E4_CASES;
+  if (raw === undefined || raw.trim() === '') return LIVE_CASES;
+
+  const requested = raw
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+  if (requested.length === 0) return LIVE_CASES;
+
+  const known = new Set(LIVE_CASES.map((c) => c.caseDef.caseId));
+  const unknown = requested.filter((id) => !known.has(id));
+  if (unknown.length > 0) {
+    throw new Error(
+      'E4_CASES references unknown case id(s): ' +
+        unknown.join(', ') +
+        ' — known: ' +
+        Array.from(known).join(', ')
+    );
+  }
+
+  const requestedSet = new Set(requested);
+  return LIVE_CASES.filter((c) => requestedSet.has(c.caseDef.caseId));
+}
+
+/**
+ * V2-G.21: write a machine-readable JSON report for the current run.
+ * Deterministic structure; no env dumps; no secrets; no headers.
+ * Write failures are surfaced (thrown) so main() can report them.
+ */
+function writeJsonReport(reports: CaseReport[], targetPath: string): void {
+  const safeReports = reports.map((r) => ({
+    caseId: r.caseId,
+    input: r.input,
+    terminalStatus: r.terminalStatus,
+    hardContractResult: r.hardContractResult,
+    taskId: r.taskId,
+    workflowRunId: r.workflowRunId,
+    provider: r.provider,
+    model: r.model,
+    tokens: r.tokens,
+    cost: r.cost,
+    latencyMs: r.latencyMs,
+    sourceCount: r.sourceCount,
+    verificationCount: r.verificationCount,
+    evaluatorVersion: r.evaluatorVersion ?? null,
+    postedAt: r.postedAt,
+    firstPollAt: r.firstPollAt,
+    terminalAt: r.terminalAt,
+    pollDurationMs: r.pollDurationMs,
+    totalDurationMs: r.totalDurationMs,
+    usageSummary: r.usageSummary,
+    taskErrorMessage: r.taskErrorMessage ?? null,
+    error: r.error,
+    contracts: r.contracts ?? null,
+    signals: r.signals ?? null,
+    comparison: r.comparison ?? null,
+  }));
+  const payload = {
+    schemaVersion: 'v2-g.21',
+    generatedAt: new Date().toISOString(),
+    evaluatorVersion: EVALUATOR_VERSION,
+    reports: safeReports,
+  };
+  fs.writeFileSync(targetPath, JSON.stringify(payload, null, 2), 'utf8');
+}
+
+function defaultReportPath(): string {
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  return path.join(__dirname, '..', '..', `e4-report-${stamp}.json`);
+}
+
 // ---------------------------------------------------------------------------
 // Verify-config alignment with the worker's activity env
 // ---------------------------------------------------------------------------
@@ -354,6 +457,12 @@ async function runCase(
     taskId: null,
     workflowRunId: null,
     error: null,
+    postedAt: null,
+    firstPollAt: null,
+    terminalAt: null,
+    pollDurationMs: null,
+    totalDurationMs: null,
+    usageSummary: null,
   };
 
   const t0 = Date.now();
@@ -370,17 +479,44 @@ async function runCase(
     return { ...baseReport, error: err instanceof Error ? err.message : String(err) };
   }
 
+  baseReport.postedAt = Date.now();
   baseReport.taskId = created.id;
 
   let terminal: ApiTask;
   try {
+    baseReport.firstPollAt = Date.now();
     terminal = await pollUntilTerminal(cookies, created.id, fixture.orgId);
+    baseReport.terminalAt = Date.now();
   } catch (err) {
+    const now = Date.now();
+    if (baseReport.firstPollAt !== null) {
+      baseReport.pollDurationMs = now - baseReport.firstPollAt;
+    }
+    if (baseReport.postedAt !== null) {
+      baseReport.totalDurationMs = now - baseReport.postedAt;
+    }
     // V2-G.20: capture the workflow's own error before cleanup.
     try {
       baseReport.taskErrorMessage = await readTaskError(created.id);
     } catch {
       baseReport.taskErrorMessage = null;
+    }
+    // V2-G.21: attempt usage capture BEFORE cleanup (failure-safe).
+    try {
+      const usage = await readUsage(created.id);
+      if (usage.length > 0) {
+        baseReport.usageSummary = usage.map((u) => ({
+          provider: u.provider,
+          model: u.model,
+          totalTokens: u.total_tokens,
+          estimatedCost: u.estimated_cost === null ? null : Number(u.estimated_cost),
+        }));
+      }
+    } catch (usageErr) {
+      console.warn(
+        '[E4] usage read failed in catch path (non-fatal): ' +
+          (usageErr instanceof Error ? usageErr.message : String(usageErr))
+      );
     }
     return {
       ...baseReport,
@@ -389,6 +525,12 @@ async function runCase(
   }
 
   baseReport.latencyMs = Date.now() - t0;
+  if (baseReport.firstPollAt !== null && baseReport.terminalAt !== null) {
+    baseReport.pollDurationMs = baseReport.terminalAt - baseReport.firstPollAt;
+  }
+  if (baseReport.postedAt !== null && baseReport.terminalAt !== null) {
+    baseReport.totalDurationMs = baseReport.terminalAt - baseReport.postedAt;
+  }
   baseReport.terminalStatus = terminal.status;
   baseReport.workflowRunId = await readWorkflowRunId(terminal.id);
 
@@ -402,18 +544,33 @@ async function runCase(
     }
   }
 
-  const usage = await readUsage(terminal.id);
-  if (usage.length > 0) {
-    baseReport.provider = usage.map((u) => u.provider).join(',');
-    baseReport.model = usage.map((u) => u.model).join(',');
-    let tokens = 0;
-    let cost = 0;
-    for (const u of usage) {
-      if (typeof u.total_tokens === 'number') tokens += u.total_tokens;
-      if (u.estimated_cost) cost += Number(u.estimated_cost);
+  // V2-G.21: usage read is now failure-safe.
+  try {
+    const usage = await readUsage(terminal.id);
+    if (usage.length > 0) {
+      baseReport.provider = usage.map((u) => u.provider).join(',');
+      baseReport.model = usage.map((u) => u.model).join(',');
+      let tokens = 0;
+      let cost = 0;
+      for (const u of usage) {
+        if (typeof u.total_tokens === 'number') tokens += u.total_tokens;
+        if (u.estimated_cost) cost += Number(u.estimated_cost);
+      }
+      baseReport.tokens = tokens;
+      baseReport.cost = cost;
+      baseReport.usageSummary = usage.map((u) => ({
+        provider: u.provider,
+        model: u.model,
+        totalTokens: u.total_tokens,
+        estimatedCost: u.estimated_cost === null ? null : Number(u.estimated_cost),
+      }));
     }
-    baseReport.tokens = tokens;
-    baseReport.cost = cost;
+  } catch (usageErr) {
+    console.warn(
+      '[E4] usage read failed (non-fatal): ' +
+        (usageErr instanceof Error ? usageErr.message : String(usageErr))
+    );
+    baseReport.usageSummary = null;
   }
 
   const { artifact, sourceCount, verificationCount } = buildArtifact(
@@ -519,6 +676,16 @@ async function main(): Promise<void> {
   console.log('[E4] evaluator version: ' + EVALUATOR_VERSION);
   console.log('[E4] NEXT_URL: ' + NEXT_URL);
 
+  // V2-G.21: resolve selected cases BEFORE any fixture side effects.
+  let selectedCases: LiveCase[];
+  try {
+    selectedCases = resolveSelectedCases();
+  } catch (err) {
+    console.error('[E4] CONFIG ERROR: ' + (err instanceof Error ? err.message : String(err)));
+    process.exit(1);
+  }
+  console.log('[E4] selected cases: ' + selectedCases.map((c) => c.caseDef.caseId).join(', '));
+
   let fixture: Fixture;
   try {
     fixture = await createFixture();
@@ -541,7 +708,7 @@ async function main(): Promise<void> {
   const reports: CaseReport[] = [];
 
   try {
-    for (const liveCase of LIVE_CASES) {
+    for (const liveCase of selectedCases) {
       console.log('');
       console.log('[E4] running case: ' + liveCase.caseDef.caseId + ' (' + liveCase.companyName + ')');
       let report: CaseReport;
@@ -563,6 +730,12 @@ async function main(): Promise<void> {
           taskId: null,
           workflowRunId: null,
           error: err instanceof Error ? err.message : String(err),
+          postedAt: null,
+          firstPollAt: null,
+          terminalAt: null,
+          pollDurationMs: null,
+          totalDurationMs: null,
+          usageSummary: null,
         };
       }
       reports.push(report);
@@ -570,6 +743,19 @@ async function main(): Promise<void> {
     }
   } finally {
     await cleanup(fixture);
+  }
+
+  // V2-G.21: write machine-readable report BEFORE summary/exits.
+  const reportPath = process.env.E4_REPORT_PATH || defaultReportPath();
+  try {
+    writeJsonReport(reports, reportPath);
+    console.log('');
+    console.log('[E4] report written: ' + reportPath);
+  } catch (writeErr) {
+    console.error(
+      '[E4] failed to write JSON report to ' + reportPath + ': ' +
+        (writeErr instanceof Error ? writeErr.message : String(writeErr))
+    );
   }
 
   console.log('');
