@@ -99,6 +99,12 @@ interface CaseReport {
   signals?: { name: string; value: unknown; unit: string }[];
   evaluatorVersion?: string;
   comparison?: ComparisonResult;
+  /**
+   * V2-G.20: the workflow's own failure reason, captured from
+   * app.tasks.error_message BEFORE fixture cleanup deletes the row.
+   * Printed in the E4 CASE block for diagnostic traceability.
+   */
+  taskErrorMessage?: string | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -244,6 +250,21 @@ async function readUsage(taskId: string): Promise<UsageRow[]> {
   return r.rows;
 }
 
+/**
+ * V2-G.20: read the workflow's failure reason directly from app.tasks.
+ * Uses the superuser pool to bypass RLS — this is diagnostic metadata,
+ * not application data. Returns null if the row has no error_message.
+ *
+ * Called BEFORE fixture cleanup so the reason survives.
+ */
+async function readTaskError(taskId: string): Promise<string | null> {
+  const r = await superuserPool.query<{ error_message: string | null }>(
+    `SELECT error_message FROM app.tasks WHERE id = $1`,
+    [taskId]
+  );
+  return r.rows[0]?.error_message ?? null;
+}
+
 // ---------------------------------------------------------------------------
 // Verify-config alignment with the worker's activity env
 // ---------------------------------------------------------------------------
@@ -355,6 +376,12 @@ async function runCase(
   try {
     terminal = await pollUntilTerminal(cookies, created.id, fixture.orgId);
   } catch (err) {
+    // V2-G.20: capture the workflow's own error before cleanup.
+    try {
+      baseReport.taskErrorMessage = await readTaskError(created.id);
+    } catch {
+      baseReport.taskErrorMessage = null;
+    }
     return {
       ...baseReport,
       error: err instanceof Error ? err.message : String(err),
@@ -364,6 +391,16 @@ async function runCase(
   baseReport.latencyMs = Date.now() - t0;
   baseReport.terminalStatus = terminal.status;
   baseReport.workflowRunId = await readWorkflowRunId(terminal.id);
+
+  // V2-G.20: capture the workflow's own error before cleanup deletes the row.
+  if (terminal.status === 'FAILED') {
+    try {
+      baseReport.taskErrorMessage = await readTaskError(terminal.id);
+    } catch {
+      // Diagnostic only; never let error capture break the run.
+      baseReport.taskErrorMessage = null;
+    }
+  }
 
   const usage = await readUsage(terminal.id);
   if (usage.length > 0) {
@@ -464,6 +501,9 @@ function printReport(r: CaseReport): void {
     console.log('    softRegressions:  ' + r.comparison.softRegressions.length);
     console.log('    improvements:     ' + r.comparison.improvements.length);
     console.log('    informational:    ' + r.comparison.informational.length);
+  }
+  if (r.taskErrorMessage) {
+    console.log('  task_error_message: ' + r.taskErrorMessage);
   }
   if (r.error) {
     console.log('  error:              ' + r.error);
