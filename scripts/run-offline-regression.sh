@@ -91,6 +91,11 @@ if ! run_stage "V2G5 evaluation comparator tests" "$REPO_ROOT/apps/worker" npx t
   exit 1
 fi
 
+if ! run_stage "V2G8 E6 runtime precondition diagnostic tests" "$REPO_ROOT/apps/worker" npx ts-node --transpile-only src/scripts/test-e6-diagnostics.ts; then
+  echo "[offline] FAILED at stage: V2G8 E6 runtime precondition diagnostic tests"
+  exit 1
+fi
+
 # ---- Stage 7: SEARCH provider selector + adapter tests ---------------------
 if ! run_stage "SEARCH provider tests" "$REPO_ROOT/apps/worker" npx ts-node --transpile-only src/scripts/test-search-provider.ts; then
   echo "[offline] FAILED at stage: SEARCH provider tests"
