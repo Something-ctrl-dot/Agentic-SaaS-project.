@@ -67,6 +67,8 @@ interface WorkflowOutput {
   brief?: unknown;
   verification?: { passed?: boolean; claimVerifications?: unknown[] };
   sourceIds?: string[];
+  claims?: unknown[];
+  sources?: unknown[];
 }
 
 // LiveCase type + LIVE_CASES moved to ./live-fixtures/evaluation-live-cases
@@ -273,6 +275,8 @@ function buildArtifact(
   const output = (task.output ?? null) as WorkflowOutput | null;
   const sourceIds = output?.sourceIds;
   const verification = output?.verification;
+  const claims = output?.claims;
+  const sources = output?.sources;
 
   const artifact: RunArtifact = {
     input: task.input ?? {},
@@ -286,6 +290,8 @@ function buildArtifact(
     organizationId: orgId,
     provider: provider ?? undefined,
     model: model ?? undefined,
+    claims: Array.isArray(claims) ? (claims as RunArtifact['claims']) : undefined,
+    sources: Array.isArray(sources) ? (sources as RunArtifact['sources']) : undefined,
   };
 
   return {

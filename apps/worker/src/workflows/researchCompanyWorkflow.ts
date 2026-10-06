@@ -8,6 +8,8 @@ import type * as synthesizeBrief from '../activities/synthesizeBriefActivity';
 import type * as verifyBrief from '../activities/verifyBriefActivity';
 import type {
   ClaimBundle,
+  Claim,
+  SourceRecord,
   FetchPageOutput,
   SynthesizeBriefOutput,
   VerifyBriefOutput,
@@ -103,6 +105,18 @@ export interface ResearchCompanyWorkflowOutput {
   brief: SynthesizeBriefOutput;
   verification: VerifyBriefOutput;
   sourceIds: string[];
+  /**
+   * V2-G.17: extracted claims preserved from the workflow for evaluation.
+   * Full claim text is retained; claim identity is required for
+   * claimReferenceIntegrity and verificationClaimIntegrity.
+   */
+  claims: Claim[];
+  /**
+   * V2-G.17: source provenance records. Only sourceId and identity metadata
+   * are persisted. `text` is trimmed to '' to keep `app.tasks.output`
+   * bounded; the evaluator reads only sourceId.
+   */
+  sources: SourceRecord[];
 }
 
 interface FetchedSource {
@@ -236,11 +250,24 @@ export async function researchCompanyWorkflow(
     });
 
     const sourceIds = fetched.map((f) => f.sourceId).sort();
+
+    // V2-G.17: trim source bodies from the persisted output. Full text was
+    // required for verifyBriefActivity above but is not required for
+    // evaluation — the evaluator reads only `sourceId`. This bounds
+    // `app.tasks.output` growth while preserving source identity and
+    // provenance metadata.
+    const trimmedSources: SourceRecord[] = allSources.map((s) => ({
+      sourceId: s.sourceId,
+      source: { ...s.source, text: '' },
+    }));
+
     const output: ResearchCompanyWorkflowOutput = {
       companyName,
       brief,
       verification,
       sourceIds,
+      claims: allClaims,
+      sources: trimmedSources,
     };
 
     await markTaskCompleted({
