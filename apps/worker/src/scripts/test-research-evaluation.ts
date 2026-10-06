@@ -43,6 +43,10 @@ const NEXT_URL = process.env.NEXT_URL || 'http://localhost:3000';
 const POLL_INTERVAL_MS = 3000;
 const POLL_TIMEOUT_MS = 10 * 60 * 1000;
 const TERMINAL_STATUSES = new Set(['COMPLETED', 'FAILED', 'CANCELLED']);
+// V2-G.26: bounded grace period to observe terminal convergence after
+// requesting cancellation when the main polling window expires.
+// Does NOT change POLL_TIMEOUT_MS.
+const CANCELLATION_GRACE_MS = 60_000;
 
 // ---------------------------------------------------------------------------
 // Types
@@ -130,6 +134,16 @@ interface CaseReport {
    * headers, prompts, or raw env values.
    */
   usageSummary: UsageSummaryEntry[] | null;
+  /**
+   * V2-G.26: lifecycle safety diagnostics. Recorded when E4's polling window
+   * expires. `cleanupDeferred` true means the fixture MUST NOT be cleaned up
+   * because terminal convergence was not proven.
+   */
+  cancellationRequested: boolean;
+  cancellationRequestStatus: number | null;
+  cancellationConverged: boolean | null;
+  cleanupDeferred: boolean;
+  cleanupReason: string | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -291,6 +305,48 @@ async function readTaskError(taskId: string): Promise<string | null> {
 }
 
 /**
+ * V2-G.26: request cancellation of a task through the existing authenticated
+ * HTTP endpoint. Reuses the production cancellation path instead of
+ * manipulating task state directly. Returns HTTP status and parsed body so
+ * callers can distinguish "already terminal" (200) from "cancellation
+ * requested" (202).
+ */
+async function requestTaskCancellation(
+  cookies: string,
+  taskId: string,
+  orgId: string
+): Promise<{ status: number; body: unknown }> {
+  const res = await fetch(`${NEXT_URL}/api/tasks/${taskId}/cancel`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookies },
+    body: JSON.stringify({ organizationId: orgId }),
+  });
+  const body = await res.json().catch(() => null);
+  return { status: res.status, body };
+}
+
+/**
+ * V2-G.26: after requesting cancellation, observe the task for up to
+ * `timeoutMs` looking for a terminal state. Uses the same authenticated
+ * getTask polling path as the main loop. Returns the terminal task, or
+ * null if no terminal status was observed in the grace window.
+ */
+async function waitForTerminal(
+  cookies: string,
+  taskId: string,
+  orgId: string,
+  timeoutMs: number
+): Promise<ApiTask | null> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const t = await getTask(cookies, taskId, orgId);
+    if (t && TERMINAL_STATUSES.has(t.status)) return t;
+    await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS));
+  }
+  return null;
+}
+
+/**
  * V2-G.21: resolve which LIVE_CASES to run based on the E4_CASES env var.
  * - Absent or empty: run all LIVE_CASES (existing behavior).
  * - Comma-separated case IDs: run ONLY those, in original LIVE_CASES order.
@@ -349,6 +405,11 @@ function writeJsonReport(reports: CaseReport[], targetPath: string): void {
     totalDurationMs: r.totalDurationMs,
     usageSummary: r.usageSummary,
     taskErrorMessage: r.taskErrorMessage ?? null,
+    cancellationRequested: r.cancellationRequested,
+    cancellationRequestStatus: r.cancellationRequestStatus,
+    cancellationConverged: r.cancellationConverged,
+    cleanupDeferred: r.cleanupDeferred,
+    cleanupReason: r.cleanupReason,
     error: r.error,
     contracts: r.contracts ?? null,
     signals: r.signals ?? null,
@@ -463,6 +524,11 @@ async function runCase(
     pollDurationMs: null,
     totalDurationMs: null,
     usageSummary: null,
+    cancellationRequested: false,
+    cancellationRequestStatus: null,
+    cancellationConverged: null,
+    cleanupDeferred: false,
+    cleanupReason: null,
   };
 
   const t0 = Date.now();
@@ -518,6 +584,107 @@ async function runCase(
           (usageErr instanceof Error ? usageErr.message : String(usageErr))
       );
     }
+
+    // V2-G.26: lifecycle safety. The task did not reach terminal status
+    // within the main polling window. Before allowing cleanup to run, we
+    // must either (a) cause the underlying workflow to reach a terminal
+    // state through the existing cancellation path, or (b) preserve the
+    // fixture for explicit reconciliation.
+    console.warn('[E4] poll timeout reached; requesting task cancellation');
+
+    let cancelOk = false;
+    try {
+      const cancelRes = await requestTaskCancellation(cookies, created.id, fixture.orgId);
+      baseReport.cancellationRequested = true;
+      baseReport.cancellationRequestStatus = cancelRes.status;
+      cancelOk = cancelRes.status === 200 || cancelRes.status === 202;
+      if (!cancelOk) {
+        console.warn(
+          '[E4] cancellation request returned unexpected status ' + cancelRes.status
+        );
+      }
+    } catch (cancelErr) {
+      baseReport.cancellationRequested = true;
+      baseReport.cancellationRequestStatus = null;
+      console.warn(
+        '[E4] cancellation request failed: ' +
+          (cancelErr instanceof Error ? cancelErr.message : String(cancelErr))
+      );
+    }
+
+    // Bounded observation window after cancellation request.
+    let converged: ApiTask | null = null;
+    try {
+      converged = await waitForTerminal(
+        cookies,
+        created.id,
+        fixture.orgId,
+        CANCELLATION_GRACE_MS
+      );
+    } catch {
+      converged = null;
+    }
+
+    if (converged) {
+      baseReport.cancellationConverged = true;
+      baseReport.terminalStatus = converged.status;
+      baseReport.terminalAt = Date.now();
+      if (baseReport.firstPollAt !== null && baseReport.terminalAt !== null) {
+        baseReport.pollDurationMs = baseReport.terminalAt - baseReport.firstPollAt;
+      }
+      if (baseReport.postedAt !== null && baseReport.terminalAt !== null) {
+        baseReport.totalDurationMs = baseReport.terminalAt - baseReport.postedAt;
+      }
+      try {
+        baseReport.workflowRunId = await readWorkflowRunId(converged.id);
+      } catch {
+        // Non-fatal; leave workflowRunId as-is.
+      }
+      try {
+        baseReport.taskErrorMessage = await readTaskError(converged.id);
+      } catch {
+        // keep previously captured value
+      }
+      try {
+        const usage = await readUsage(converged.id);
+        if (usage.length > 0) {
+          baseReport.provider = usage.map((u) => u.provider).join(',');
+          baseReport.model = usage.map((u) => u.model).join(',');
+          let tokens = 0;
+          let cost = 0;
+          for (const u of usage) {
+            if (typeof u.total_tokens === 'number') tokens += u.total_tokens;
+            if (u.estimated_cost) cost += Number(u.estimated_cost);
+          }
+          baseReport.tokens = tokens;
+          baseReport.cost = cost;
+          baseReport.usageSummary = usage.map((u) => ({
+            provider: u.provider,
+            model: u.model,
+            totalTokens: u.total_tokens,
+            estimatedCost: u.estimated_cost === null ? null : Number(u.estimated_cost),
+          }));
+        }
+      } catch {
+        // keep previously captured value
+      }
+      baseReport.cleanupDeferred = false;
+      baseReport.cleanupReason = null;
+      console.warn(
+        '[E4] lifecycle safety: cancellation converged to terminal status ' +
+          converged.status + '; cleanup will proceed'
+      );
+    } else {
+      baseReport.cancellationConverged = false;
+      baseReport.cleanupDeferred = true;
+      baseReport.cleanupReason = cancelOk
+        ? 'task did not reach terminal status within cancellation grace period'
+        : 'cancellation request did not produce a confirmable terminal state';
+      console.warn(
+        '[E4] lifecycle safety: cleanup DEFERRED — ' + baseReport.cleanupReason
+      );
+    }
+
     return {
       ...baseReport,
       error: err instanceof Error ? err.message : String(err),
@@ -662,6 +829,17 @@ function printReport(r: CaseReport): void {
   if (r.taskErrorMessage) {
     console.log('  task_error_message: ' + r.taskErrorMessage);
   }
+  if (r.cancellationRequested) {
+    console.log('  cancellation_requested:      true');
+    console.log('  cancellation_request_status: ' + (r.cancellationRequestStatus ?? '(none)'));
+  }
+  if (r.cancellationConverged !== null) {
+    console.log('  cancellation_converged:      ' + r.cancellationConverged);
+  }
+  if (r.cleanupDeferred) {
+    console.log('  cleanup_deferred:            true');
+    console.log('  cleanup_reason:              ' + (r.cleanupReason ?? '(none)'));
+  }
   if (r.error) {
     console.log('  error:              ' + r.error);
   }
@@ -706,6 +884,7 @@ async function main(): Promise<void> {
   }
 
   const reports: CaseReport[] = [];
+  let cleanupAllowed = true;
 
   try {
     for (const liveCase of selectedCases) {
@@ -736,13 +915,40 @@ async function main(): Promise<void> {
           pollDurationMs: null,
           totalDurationMs: null,
           usageSummary: null,
+          cancellationRequested: false,
+          cancellationRequestStatus: null,
+          cancellationConverged: null,
+          cleanupDeferred: false,
+          cleanupReason: null,
         };
       }
       reports.push(report);
       printReport(report);
+
+      // V2-G.26: lifecycle safety. If the case deferred cleanup, do not run
+      // further cases; the fixture must be preserved intact for explicit
+      // reconciliation.
+      if (report.cleanupDeferred) {
+        cleanupAllowed = false;
+        console.log('');
+        console.log('[E4] lifecycle safety: stopping further cases to preserve fixture');
+        break;
+      }
     }
   } finally {
-    await cleanup(fixture);
+    if (cleanupAllowed) {
+      await cleanup(fixture);
+    } else {
+      // V2-G.26: do NOT delete the fixture. Its Temporal workflow may still
+      // be running. Preserve identifiers for explicit reconciliation.
+      console.log('');
+      console.log('[E4] Cleanup DEFERRED (lifecycle safety)');
+      console.log('[E4] Fixture preserved for explicit reconciliation:');
+      console.log('[E4]   orgId:     ' + fixture.orgId);
+      console.log('[E4]   projectId: ' + fixture.projectId);
+      console.log('[E4]   email:     ' + fixture.email);
+      await superuserPool.end();
+    }
   }
 
   // V2-G.21: write machine-readable report BEFORE summary/exits.
@@ -774,6 +980,7 @@ async function main(): Promise<void> {
       '  [' + status + '] ' + r.caseId + ' — ' + (r.error ?? r.terminalStatus ?? '?')
     );
     if (r.error) infraFailed = true;
+    if (r.cleanupDeferred) infraFailed = true;
     if (r.hardContractResult === 'FAIL') hardFailed = true;
   }
 

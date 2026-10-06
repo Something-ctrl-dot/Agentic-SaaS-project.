@@ -121,6 +121,11 @@ if ! run_stage "V2G21 E4 report-shape regression tests" "$REPO_ROOT/apps/worker"
   exit 1
 fi
 
+if ! run_stage "V2G26 E4 timeout lifecycle regression tests" "$REPO_ROOT/apps/worker" npx ts-node --transpile-only src/scripts/test-e4-timeout-lifecycle.ts; then
+  echo "[offline] FAILED at stage: V2G26 E4 timeout lifecycle regression tests"
+  exit 1
+fi
+
 # ---- Stage 7: SEARCH provider selector + adapter tests ---------------------
 if ! run_stage "SEARCH provider tests" "$REPO_ROOT/apps/worker" npx ts-node --transpile-only src/scripts/test-search-provider.ts; then
   echo "[offline] FAILED at stage: SEARCH provider tests"
