@@ -15,8 +15,9 @@
 #     operationally, this layer can be dropped.
 
 # ---------- Stage 1: dependencies (full, for potential native builds) ----------
-FROM node:20-bookworm-slim AS deps
+FROM node:22-bookworm-slim AS deps
 WORKDIR /app
+RUN npm install -g npm@11 --no-fund --no-audit
 COPY package.json package-lock.json ./
 COPY apps/web/package.json apps/web/
 COPY apps/worker/package.json apps/worker/
@@ -26,7 +27,7 @@ COPY packages/observability/package.json packages/observability/
 RUN npm ci
 
 # ---------- Stage 2: runtime ----------
-FROM node:20-bookworm-slim AS runner
+FROM node:22-bookworm-slim AS runner
 WORKDIR /app
 
 ENV NODE_ENV=production
