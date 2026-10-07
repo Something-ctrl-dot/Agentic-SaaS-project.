@@ -22,7 +22,7 @@ function record(name: string, pass: boolean, detail: string): void {
   results.push({ name, pass, detail });
 }
 
-const SRC = path.join(__dirname, '..', '..', '..', 'database', 'src', 'migrations.ts');
+const SRC = path.join(__dirname, '..', '..', '..', '..', 'packages', 'database', 'src', 'migrations.ts');
 const REPO_MIGRATIONS_DIR = path.join(__dirname, '..', '..', '..', '..', 'packages', 'database', 'migrations');
 
 async function main(): Promise<void> {
@@ -54,7 +54,7 @@ async function main(): Promise<void> {
       && d[0].version === '002_two'
       && d[1].version === '007_seven'
       && d[2].version === '010_ten';
-    record('5. discoverMigrations returns numeric-ordered list', ok, d.map((x) => x.version).join(','));
+    record('5. discoverMigrations returns numeric-ordered list', ok, d.map((x: { version: string }) => x.version).join(','));
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 

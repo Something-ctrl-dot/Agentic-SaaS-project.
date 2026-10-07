@@ -24,7 +24,13 @@ const MIGRATION_LOCK_ID: bigint = (() => {
     .update('agentic-saas:schema-migrations')
     .digest('hex')
     .slice(0, 16);
-  return BigInt('0x' + hex) & 0x7fffffffffffffffn;
+  // Take the 16-hex-char prefix as a positive bigint, reduced modulo 2^63
+  // to stay within PostgreSQL's signed int8 range. Uses BigInt() calls
+  // instead of BigInt literals so the file compiles under es5-targeted
+  // tsconfigs (apps/web).
+  const raw = BigInt('0x' + hex);
+  const twoTo63 = BigInt(2) ** BigInt(63);
+  return raw % twoTo63;
 })();
 
 export interface DiscoveredMigration {
