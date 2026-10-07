@@ -19,18 +19,18 @@ const LEDGER_TABLE = 'schema_migrations';
 const LEDGER_QUALIFIED = LEDGER_SCHEMA + '.' + LEDGER_TABLE;
 
 const MIGRATION_LOCK_ID: bigint = (() => {
-  const hex = crypto
+  // Take 15 hex characters (60 bits) of the SHA-256 digest. 60 bits is
+  // always positive and always less than 2^63, so the value fits in
+  // PostgreSQL's signed int8 range without any masking. Using string
+  // slicing + a single BigInt() constructor call keeps the file
+  // compatible with es5-targeted tsconfigs (apps/web) where bigint
+  // literals and bigint arithmetic are both disallowed by TypeScript.
+  const hex60 = crypto
     .createHash('sha256')
     .update('agentic-saas:schema-migrations')
     .digest('hex')
-    .slice(0, 16);
-  // Take the 16-hex-char prefix as a positive bigint, reduced modulo 2^63
-  // to stay within PostgreSQL's signed int8 range. Uses BigInt() calls
-  // instead of BigInt literals so the file compiles under es5-targeted
-  // tsconfigs (apps/web).
-  const raw = BigInt('0x' + hex);
-  const twoTo63 = BigInt(2) ** BigInt(63);
-  return raw % twoTo63;
+    .slice(0, 15);
+  return BigInt('0x' + hex60);
 })();
 
 export interface DiscoveredMigration {
