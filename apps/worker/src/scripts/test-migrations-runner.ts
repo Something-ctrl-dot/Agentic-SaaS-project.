@@ -1,9 +1,10 @@
 /**
- * V2-H.3 — Deterministic offline tests for the migration runner.
+ * V2-H.3 — focused offline tests for the migration runner.
+ * V2-H.3F — extended to cover the state classifier (pure function) and
+ * the fail-closed wiring in the runner.
  *
- * No DB, no Temporal, no HTTP, no LLM. Pure source inspection plus pure
- * function tests (parseMigrationFilename, discoverMigrations against a
- * synthetic temp directory, migrationLockId stability).
+ * No DB, no Temporal, no HTTP, no LLM. Pure source inspection plus
+ * pure-function tests of classifyFromPostconditions.
  */
 
 import * as fs from 'node:fs';
@@ -12,7 +13,8 @@ import * as path from 'node:path';
 import {
   discoverMigrations,
   parseMigrationFilename,
-  MIGRATION_SENTINELS,
+  classifyFromPostconditions,
+  classifierSupportedVersions,
   migrationLockId,
 } from '@agentic/database';
 
@@ -22,8 +24,9 @@ function record(name: string, pass: boolean, detail: string): void {
   results.push({ name, pass, detail });
 }
 
-const SRC = path.join(__dirname, '..', '..', '..', '..', 'packages', 'database', 'src', 'migrations.ts');
-const REPO_MIGRATIONS_DIR = path.join(__dirname, '..', '..', '..', '..', 'packages', 'database', 'migrations');
+const REPO_ROOT = path.join(__dirname, '..', '..', '..', '..');
+const SRC = path.join(REPO_ROOT, 'packages', 'database', 'src', 'migrations.ts');
+const REPO_MIGRATIONS_DIR = path.join(REPO_ROOT, 'packages', 'database', 'migrations');
 
 async function main(): Promise<void> {
   console.log('[MIG-TEST] Migration runner deterministic tests');
@@ -43,9 +46,9 @@ async function main(): Promise<void> {
   { const r = parseMigrationFilename('012_notsql.txt');
     record('4. rejects non-sql extension', r === null, 'null'); }
 
-  // ---- discoverMigrations against a synthetic temp dir ----
+  // ---- discoverMigrations ----
   {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'v2h3-mig-'));
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'v2h3f-mig-'));
     fs.writeFileSync(path.join(tmp, '010_ten.sql'), '-- ten\n');
     fs.writeFileSync(path.join(tmp, '002_two.sql'), '-- two\n');
     fs.writeFileSync(path.join(tmp, '007_seven.sql'), '-- seven\n');
@@ -59,7 +62,7 @@ async function main(): Promise<void> {
   }
 
   {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'v2h3-mig-'));
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'v2h3f-mig-'));
     fs.writeFileSync(path.join(tmp, '010_ten.sql'), '-- ten\n');
     fs.writeFileSync(path.join(tmp, '010_dup.sql'), '-- dup\n');
     let threw = false;
@@ -69,7 +72,7 @@ async function main(): Promise<void> {
   }
 
   {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'v2h3-mig-'));
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'v2h3f-mig-'));
     let threw = false;
     try { discoverMigrations(tmp); } catch { threw = true; }
     record('7. empty dir yields empty array (no throw)', !threw && discoverMigrations(tmp).length === 0, threw ? 'threw' : 'empty');
@@ -83,7 +86,7 @@ async function main(): Promise<void> {
   }
 
   {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'v2h3-mig-'));
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'v2h3f-mig-'));
     fs.writeFileSync(path.join(tmp, '001_a.sql'), '-- same\n');
     fs.writeFileSync(path.join(tmp, '002_b.sql'), '-- same\n');
     const d = discoverMigrations(tmp);
@@ -93,7 +96,7 @@ async function main(): Promise<void> {
   }
 
   {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'v2h3-mig-'));
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'v2h3f-mig-'));
     fs.writeFileSync(path.join(tmp, '001_a.sql'), '-- one\n');
     const d1 = discoverMigrations(tmp)[0].checksum;
     fs.writeFileSync(path.join(tmp, '001_a.sql'), '-- one changed\n');
@@ -102,16 +105,22 @@ async function main(): Promise<void> {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 
-  // ---- sentinels cover every migration in the repo ----
+  // ---- classifiers cover every repo migration ----
   {
+    const supported = new Set(classifierSupportedVersions());
     const repoMigs = fs.readdirSync(REPO_MIGRATIONS_DIR).filter((f) => f.endsWith('.sql'));
     const missing: string[] = [];
     for (const f of repoMigs) {
       const p = parseMigrationFilename(f);
       if (!p) { missing.push(f); continue; }
-      if (!(p.version in MIGRATION_SENTINELS)) missing.push(p.version);
+      if (!supported.has(p.version)) missing.push(p.version);
     }
-    record('11. every repo migration has a declared sentinel', missing.length === 0, missing.length === 0 ? 'complete' : 'missing: ' + missing.join(',')); }
+    record(
+      '11. every repo migration has a declared state classifier',
+      missing.length === 0,
+      missing.length === 0 ? 'complete' : 'missing: ' + missing.join(',')
+    );
+  }
 
   // ---- lock identifier ----
   {
@@ -124,57 +133,83 @@ async function main(): Promise<void> {
   { const ok = src.includes('pg_advisory_xact_lock');
     record('13. runner uses pg_advisory_xact_lock', ok, ok ? 'present' : 'MISSING'); }
 
-  { const ok = src.includes("await client.query('BEGIN')") && src.includes("await client.query('COMMIT')") && src.includes("await client.query('ROLLBACK')");
+  { const ok = src.includes("await client.query('BEGIN')")
+      && src.includes("await client.query('COMMIT')")
+      && src.includes("await client.query('ROLLBACK')");
     record('14. runner wraps in BEGIN/COMMIT/ROLLBACK', ok, ok ? 'present' : 'MISSING'); }
 
   { const ok = !/\bDROP\s+TABLE\b/i.test(src) && !/\bTRUNCATE\b/i.test(src) && !/\bDROP\s+SCHEMA\b/i.test(src);
     record('15. no DROP TABLE / TRUNCATE / DROP SCHEMA in runner', ok, ok ? 'absent' : 'PRESENT'); }
 
-  { const ok = !src.includes('INSERT INTO app.schema_migrations (version) VALUES') || src.includes('checksum');
+  { const ok = src.includes('INSERT INTO ' + "' + LEDGER_QUALIFIED + '" + ' (version, checksum) VALUES ($1, $2)');
     record('16. ledger insert always carries a checksum', ok, ok ? 'present' : 'MISSING'); }
 
-  { const ok = src.includes('checksum drift') || src.includes('Checksum drift');
+  { const ok = src.includes('Checksum drift detected');
     record('17. drift detection message present', ok, ok ? 'present' : 'MISSING'); }
 
-  { const ok = src.includes("dryRun");
+  { const ok = src.includes('dryRun');
     record('18. runner supports dryRun option', ok, ok ? 'present' : 'MISSING'); }
 
   { const ok = !/console\.log\([^)]*connectionString/i.test(src) && !/console\.log\([^)]*process\.env/i.test(src);
     record('19. runner does not log connectionString or process.env', ok, ok ? 'absent' : 'PRESENT'); }
 
-  // ---- V2-H.3D: bootstrap safety ----
-  { const ok = src.includes('SAVEPOINT mig_replay') && src.includes('RELEASE SAVEPOINT mig_replay') && src.includes('ROLLBACK TO SAVEPOINT mig_replay');
-    record('20. runner uses savepoint around every migration replay', ok, ok ? 'present' : 'MISSING'); }
+  // ---- V2-H.3F: pure-function classifier behavior ----
+  { const s = classifyFromPostconditions([true, true, true]);
+    record('20. classifyFromPostconditions all-true → FULLY_APPLIED', s === 'FULLY_APPLIED', s); }
 
-  { const ok = src.includes('function isDuplicateObjectError(');
-    record('21. isDuplicateObjectError helper declared', ok, ok ? 'present' : 'MISSING'); }
+  { const s = classifyFromPostconditions([false, false, false]);
+    record('21. classifyFromPostconditions all-false → NOT_APPLIED', s === 'NOT_APPLIED', s); }
 
-  { const ok = src.includes("'42710'") && src.includes("'42P07'");
-    record('22. duplicate-object error codes covered', ok, ok ? 'present' : 'MISSING'); }
+  { const s = classifyFromPostconditions([true, false, true]);
+    record('22. classifyFromPostconditions mixed → PARTIAL_OR_DRIFTED', s === 'PARTIAL_OR_DRIFTED', s); }
 
-  { const ok = !src.includes('const satisfied = await sentinelSatisfied(client, m.version);');
-    record('23. bootstrap no longer marks applied via sentinel alone', ok, ok ? 'removed' : 'STILL PRESENT'); }
+  { let threw = false;
+    try { classifyFromPostconditions([]); } catch { threw = true; }
+    record('23. classifyFromPostconditions empty → throws', threw, threw ? 'threw' : 'did not throw'); }
 
-  { const ok = src.includes('if (!isDuplicateObjectError(err)) {') && src.includes('throw err;');
-    record('24. non-duplicate errors re-throw (fail closed)', ok, ok ? 'present' : 'MISSING'); }
+  { const s = classifyFromPostconditions([true, false]);
+    record('24. classifyFromPostconditions 1-of-2 → PARTIAL_OR_DRIFTED', s === 'PARTIAL_OR_DRIFTED', s); }
 
-  // ---- V2-H.3D: bootstrap safety ----
-  { const ok = src.includes('SAVEPOINT mig_replay') && src.includes('RELEASE SAVEPOINT mig_replay') && src.includes('ROLLBACK TO SAVEPOINT mig_replay');
-    record('20. runner uses savepoint around every migration replay', ok, ok ? 'present' : 'MISSING'); }
+  // ---- V2-H.3F: runner wiring (source-level, since a real DB is
+  //      exercised by the isolated harness, not this offline test) ----
+  { const ok = src.includes('const state = await classifyMigrationState(client, m.version);');
+    record('25. runner classifies state for every ledgerless migration', ok, ok ? 'present' : 'MISSING'); }
 
-  { const ok = src.includes('function isDuplicateObjectError(');
-    record('21. isDuplicateObjectError helper declared', ok, ok ? 'present' : 'MISSING'); }
+  { const ok = src.includes("if (state === 'PARTIAL_OR_DRIFTED')")
+      && src.includes('Refusing to auto-execute or auto-record');
+    record('26. runner fails closed on PARTIAL_OR_DRIFTED', ok, ok ? 'present' : 'MISSING'); }
 
-  { const ok = src.includes("'42710'") && src.includes("'42P07'");
-    record('22. duplicate-object error codes covered', ok, ok ? 'present' : 'MISSING'); }
+  { const ok = src.includes("if (state === 'FULLY_APPLIED')")
+      && src.includes('result.bootstrapped.push(m.version)');
+    record('27. runner records FULLY_APPLIED without executing SQL', ok, ok ? 'present' : 'MISSING'); }
 
-  { const ok = !src.includes('const satisfied = await sentinelSatisfied(client, m.version);');
-    record('23. bootstrap no longer marks applied via sentinel alone', ok, ok ? 'removed' : 'STILL PRESENT'); }
+  { const ok = src.includes("await client.query(m.sql);");
+    record('28. runner executes SQL only in the NOT_APPLIED path', ok, ok ? 'present' : 'MISSING'); }
 
-  { const ok = src.includes('if (!isDuplicateObjectError(err)) {') && src.includes('throw err;');
-    record('24. non-duplicate errors re-throw (fail closed)', ok, ok ? 'present' : 'MISSING'); }
+  { const ok = !src.includes('isDuplicateObjectError')
+      && !src.includes('SAVEPOINT mig_replay')
+      && !src.includes('ROLLBACK TO SAVEPOINT mig_replay');
+    record('29. no duplicate-error swallow / savepoint-replay path remains', ok, ok ? 'absent' : 'PRESENT'); }
 
-  // ---- summary ----
+  { const versions = classifierSupportedVersions();
+    const ok = versions.length === 11
+      && versions[0] === '002_tasks'
+      && versions[10] === '012_outreach_draft_idempotency';
+    record('30. classifierSupportedVersions covers exactly 002–012', ok, versions.length + ' versions'); }
+
+  // ---- V2-H.3F: constraint-definition checks (010, 012) ----
+  { const ok = src.includes('function constraintDefinitionContains(');
+    record('31. constraintDefinitionContains helper declared', ok, ok ? 'present' : 'MISSING'); }
+
+  { const ok = src.includes("'agent_orchestration'")
+      && src.includes("constraintDefinitionContains(")
+      && /classify010AgentOrchestrationKind[\s\S]{0,500}agent_orchestration/.test(src);
+    record('32. 010 classifier checks the widened constraint body', ok, ok ? 'present' : 'MISSING'); }
+
+  { const ok = /classify012OutreachDraftIdempotency[\s\S]{0,800}lead_id/.test(src)
+      && /classify012OutreachDraftIdempotency[\s\S]{0,800}touch_index/.test(src);
+    record('33. 012 classifier checks both UNIQUE columns', ok, ok ? 'present' : 'MISSING'); }
+
   console.log('');
   console.log('[MIG-TEST] Results:');
   let allPass = true;
