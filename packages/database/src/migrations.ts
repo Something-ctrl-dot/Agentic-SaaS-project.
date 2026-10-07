@@ -162,6 +162,20 @@ async function insertLedgerRow(
   );
 }
 
+/**
+ * V2-H.3D: PostgreSQL error codes that indicate a migration's target
+ * object already exists. These are the only errors tolerated during the
+ * replay-on-bootstrap path.
+ *   42P07 — duplicate_table       (unlikely; most CREATEs use IF NOT EXISTS)
+ *   42710 — duplicate_object      (012's ADD CONSTRAINT on replay)
+ *   42723 — duplicate_function    (unlikely; functions use CREATE OR REPLACE)
+ *   42P06 — duplicate_schema      (unlikely; CREATE SCHEMA IF NOT EXISTS)
+ */
+function isDuplicateObjectError(err: unknown): boolean {
+  const code = (err as { code?: string } | null)?.code;
+  return code === '42P07' || code === '42710' || code === '42723' || code === '42P06';
+}
+
 async function sentinelSatisfied(client: PoolClient, version: string): Promise<boolean> {
   const expr = MIGRATION_SENTINELS[version];
   if (!expr) {
@@ -240,17 +254,36 @@ export async function runMigrations(opts: RunMigrationsOptions): Promise<RunMigr
           result.skipped.push(m.version);
           continue;
         }
-        if (result.ledgerCreated) {
-          const satisfied = await sentinelSatisfied(client, m.version);
-          if (satisfied) {
-            await insertLedgerRow(client, m.version, m.checksum);
-            result.bootstrapped.push(m.version);
-            continue;
+        // V2-H.3D: replay the migration inside a savepoint. On the first
+        // run against a pre-existing schema, this bootstraps the ledger.
+        // Idempotent statements (CREATE TABLE IF NOT EXISTS,
+        // DROP POLICY IF EXISTS, DO $$ IF NOT EXISTS, REVOKE,
+        // CREATE OR REPLACE FUNCTION) are no-ops on replay. The only
+        // failure class we tolerate is duplicate-object, which means the
+        // target of a non-idempotent statement (e.g. 012's ADD CONSTRAINT)
+        // already exists. Any other error rolls back the savepoint and
+        // fails the entire run — never silently marks a partial state as
+        // complete.
+        //
+        // This replaces the earlier "sentinel -> mark applied" branch,
+        // which could not distinguish a fully-applied migration from one
+        // whose primary object existed but whose other effects were
+        // missing (e.g. 002 creates three tables but its sentinel checked
+        // only app.tasks).
+        await client.query('SAVEPOINT mig_replay');
+        try {
+          await client.query(m.sql);
+          await client.query('RELEASE SAVEPOINT mig_replay');
+        } catch (err) {
+          await client.query('ROLLBACK TO SAVEPOINT mig_replay');
+          if (!isDuplicateObjectError(err)) {
+            throw err;
           }
+          // Duplicate-object: target already exists; safe to mark applied.
         }
-        await client.query(m.sql);
         await insertLedgerRow(client, m.version, m.checksum);
-        result.applied.push(m.version);
+        if (result.ledgerCreated) result.bootstrapped.push(m.version);
+        else result.applied.push(m.version);
       }
 
       await client.query('COMMIT');

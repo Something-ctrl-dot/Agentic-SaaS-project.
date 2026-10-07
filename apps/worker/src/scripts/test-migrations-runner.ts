@@ -142,6 +142,38 @@ async function main(): Promise<void> {
   { const ok = !/console\.log\([^)]*connectionString/i.test(src) && !/console\.log\([^)]*process\.env/i.test(src);
     record('19. runner does not log connectionString or process.env', ok, ok ? 'absent' : 'PRESENT'); }
 
+  // ---- V2-H.3D: bootstrap safety ----
+  { const ok = src.includes('SAVEPOINT mig_replay') && src.includes('RELEASE SAVEPOINT mig_replay') && src.includes('ROLLBACK TO SAVEPOINT mig_replay');
+    record('20. runner uses savepoint around every migration replay', ok, ok ? 'present' : 'MISSING'); }
+
+  { const ok = src.includes('function isDuplicateObjectError(');
+    record('21. isDuplicateObjectError helper declared', ok, ok ? 'present' : 'MISSING'); }
+
+  { const ok = src.includes("'42710'") && src.includes("'42P07'");
+    record('22. duplicate-object error codes covered', ok, ok ? 'present' : 'MISSING'); }
+
+  { const ok = !src.includes('const satisfied = await sentinelSatisfied(client, m.version);');
+    record('23. bootstrap no longer marks applied via sentinel alone', ok, ok ? 'removed' : 'STILL PRESENT'); }
+
+  { const ok = src.includes('if (!isDuplicateObjectError(err)) {') && src.includes('throw err;');
+    record('24. non-duplicate errors re-throw (fail closed)', ok, ok ? 'present' : 'MISSING'); }
+
+  // ---- V2-H.3D: bootstrap safety ----
+  { const ok = src.includes('SAVEPOINT mig_replay') && src.includes('RELEASE SAVEPOINT mig_replay') && src.includes('ROLLBACK TO SAVEPOINT mig_replay');
+    record('20. runner uses savepoint around every migration replay', ok, ok ? 'present' : 'MISSING'); }
+
+  { const ok = src.includes('function isDuplicateObjectError(');
+    record('21. isDuplicateObjectError helper declared', ok, ok ? 'present' : 'MISSING'); }
+
+  { const ok = src.includes("'42710'") && src.includes("'42P07'");
+    record('22. duplicate-object error codes covered', ok, ok ? 'present' : 'MISSING'); }
+
+  { const ok = !src.includes('const satisfied = await sentinelSatisfied(client, m.version);');
+    record('23. bootstrap no longer marks applied via sentinel alone', ok, ok ? 'removed' : 'STILL PRESENT'); }
+
+  { const ok = src.includes('if (!isDuplicateObjectError(err)) {') && src.includes('throw err;');
+    record('24. non-duplicate errors re-throw (fail closed)', ok, ok ? 'present' : 'MISSING'); }
+
   // ---- summary ----
   console.log('');
   console.log('[MIG-TEST] Results:');
