@@ -33,3 +33,5 @@ export * from './repositories/agentTaskRepository';
 export * from './repositories/productChunkRepository';
 
 export * from './repositories/outreachDecisionRepository';
+
+export * from './migrations';

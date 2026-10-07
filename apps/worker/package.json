@@ -4,7 +4,8 @@
   "private": true,
   "scripts": {
     "dev": "ts-node src/worker.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "migrate": "ts-node src/scripts/migrate.ts"
   },
   "dependencies": {
     "@agentic/ai": "0.1.0",
