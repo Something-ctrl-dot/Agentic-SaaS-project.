@@ -29,6 +29,7 @@ RUN npm ci
 # ---------- Stage 2: runtime ----------
 FROM node:22-bookworm-slim AS runner
 WORKDIR /app
+RUN npm install -g npm@11 --no-fund --no-audit
 
 ENV NODE_ENV=production
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright

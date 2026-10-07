@@ -32,6 +32,7 @@ RUN npm run build --workspace=web
 # ---------- Stage 3: runtime ----------
 FROM node:22-bookworm-slim AS runner
 WORKDIR /app
+RUN npm install -g npm@11 --no-fund --no-audit
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
 ENV PORT=3000
@@ -55,7 +56,6 @@ COPY --from=builder /app/packages/observability/src ./packages/observability/src
 
 # Built Next.js app
 COPY --from=builder /app/apps/web/.next ./apps/web/.next
-COPY --from=builder /app/apps/web/public ./apps/web/public
 COPY --from=builder /app/apps/web/next.config.js ./apps/web/
 COPY --from=builder /app/apps/web/package.json ./apps/web/
 
