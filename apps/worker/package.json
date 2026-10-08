@@ -5,7 +5,12 @@
   "scripts": {
     "dev": "ts-node src/worker.ts",
     "typecheck": "tsc --noEmit",
-    "migrate": "ts-node src/scripts/migrate.ts"
+    "migrate": "ts-node src/scripts/migrate.ts",
+    "backup": "ts-node src/scripts/backup.ts",
+    "backup:verify": "ts-node src/scripts/backup-verify.ts",
+    "backup:retention": "ts-node src/scripts/backup-retention.ts",
+    "backup:health": "ts-node src/scripts/backup-health.ts",
+    "test:backup": "ts-node src/scripts/test-backup.ts"
   },
   "dependencies": {
     "@agentic/ai": "0.1.0",

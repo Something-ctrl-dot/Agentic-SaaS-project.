@@ -34,3 +34,10 @@ pnpm-debug.log*
 *.pem
 *.key
 *.crt
+
+# Backup artifacts (V2-H.4.3) — destinations must be outside the repo,
+# these patterns are defense-in-depth against accidental commits.
+*.dump
+*.dump.enc
+*.roles.sql
+backups/
