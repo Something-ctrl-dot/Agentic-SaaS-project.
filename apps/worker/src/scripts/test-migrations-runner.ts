@@ -27,6 +27,7 @@ function record(name: string, pass: boolean, detail: string): void {
 const REPO_ROOT = path.join(__dirname, '..', '..', '..', '..');
 const SRC = path.join(REPO_ROOT, 'packages', 'database', 'src', 'migrations.ts');
 const REPO_MIGRATIONS_DIR = path.join(REPO_ROOT, 'packages', 'database', 'migrations');
+const BASE_SQL = path.join(REPO_MIGRATIONS_DIR, '001_base.sql');
 
 async function main(): Promise<void> {
   console.log('[MIG-TEST] Migration runner deterministic tests');
@@ -192,10 +193,10 @@ async function main(): Promise<void> {
     record('29. no duplicate-error swallow / savepoint-replay path remains', ok, ok ? 'absent' : 'PRESENT'); }
 
   { const versions = classifierSupportedVersions();
-    const ok = versions.length === 11
-      && versions[0] === '002_tasks'
-      && versions[10] === '012_outreach_draft_idempotency';
-    record('30. classifierSupportedVersions covers exactly 002–012', ok, versions.length + ' versions'); }
+    const ok = versions.length === 12
+      && versions[0] === '001_base'
+      && versions[11] === '012_outreach_draft_idempotency';
+    record('30. classifierSupportedVersions covers exactly 001–012', ok, versions.length + ' versions'); }
 
   // ---- V2-H.3F: constraint-definition checks (010, 012) ----
   { const ok = src.includes('function constraintDefinitionContains(');
@@ -209,6 +210,68 @@ async function main(): Promise<void> {
   { const ok = /classify012OutreachDraftIdempotency[\s\S]{0,800}lead_id/.test(src)
       && /classify012OutreachDraftIdempotency[\s\S]{0,800}touch_index/.test(src);
     record('33. 012 classifier checks both UNIQUE columns', ok, ok ? 'present' : 'MISSING'); }
+
+  // ---- V2-H.3G: base schema (001) ----
+  { const ok = classifierSupportedVersions().includes('001_base');
+    record('34. 001_base is a registered classifier', ok, ok ? 'present' : 'MISSING'); }
+
+  { const ok = fs.existsSync(BASE_SQL);
+    record('35. 001_base.sql exists', ok, ok ? 'present' : 'MISSING'); }
+
+  { const baseSql = fs.readFileSync(BASE_SQL, 'utf8');
+    const ok = baseSql.includes('CREATE SCHEMA IF NOT EXISTS app');
+    record('36. 001_base.sql creates app schema', ok, ok ? 'present' : 'MISSING'); }
+
+  { const baseSql = fs.readFileSync(BASE_SQL, 'utf8');
+    const ok = /CREATE TABLE IF NOT EXISTS app\.organizations/.test(baseSql)
+      && /CREATE TABLE IF NOT EXISTS app\.users/.test(baseSql)
+      && /CREATE TABLE IF NOT EXISTS app\.projects/.test(baseSql)
+      && /CREATE TABLE IF NOT EXISTS app\.organization_memberships/.test(baseSql);
+    record('37. 001_base.sql creates all four base tables', ok, ok ? 'present' : 'MISSING'); }
+
+  { const baseSql = fs.readFileSync(BASE_SQL, 'utf8');
+    const ok = baseSql.includes('full_name')
+      && baseSql.includes('description')
+      && baseSql.includes('updated_at');
+    record('38. 001_base.sql includes richer live columns', ok, ok ? 'present' : 'MISSING'); }
+
+  { const baseSql = fs.readFileSync(BASE_SQL, 'utf8');
+    const ok = baseSql.includes('sync_user_from_auth');
+    record('39. 001_base.sql declares sync_user_from_auth', ok, ok ? 'present' : 'MISSING'); }
+
+  { const baseSql = fs.readFileSync(BASE_SQL, 'utf8');
+    const ok = baseSql.includes('ENABLE ROW LEVEL SECURITY');
+    record('40. 001_base.sql enables RLS on base tables', ok, ok ? 'present' : 'MISSING'); }
+
+  { const baseSql = fs.readFileSync(BASE_SQL, 'utf8');
+    const ok = baseSql.includes('users_id_fkey') && baseSql.includes("to_regclass('auth.users')");
+    record('41. 001_base.sql conditionally installs auth.users FK', ok, ok ? 'present' : 'MISSING'); }
+
+  { const baseSql = fs.readFileSync(BASE_SQL, 'utf8');
+    const ok = baseSql.includes('sync_user_from_auth_trigger') && baseSql.includes("to_regclass('auth.users')");
+    record('42. 001_base.sql conditionally installs auth.users trigger', ok, ok ? 'present' : 'MISSING'); }
+
+  { const baseSql = fs.readFileSync(BASE_SQL, 'utf8');
+    const ok = !/^\s*GRANT\b/im.test(baseSql);
+    record('43. 001_base.sql contains no GRANT (owned by 003)', ok, ok ? 'absent' : 'PRESENT'); }
+
+  { const baseSql = fs.readFileSync(BASE_SQL, 'utf8');
+    const ok = !/^\s*CREATE POLICY\b/im.test(baseSql);
+    record('44. 001_base.sql contains no CREATE POLICY (owned by 004)', ok, ok ? 'absent' : 'PRESENT'); }
+
+  { const baseSql = fs.readFileSync(BASE_SQL, 'utf8');
+    const ok = !/^\s*CREATE ROLE\b/im.test(baseSql) && !/^\s*CREATE EXTENSION\b/im.test(baseSql);
+    record('45. 001_base.sql contains no CREATE ROLE or CREATE EXTENSION', ok, ok ? 'absent' : 'PRESENT'); }
+
+  { const baseSql = fs.readFileSync(BASE_SQL, 'utf8');
+    const ok = baseSql.includes("CONSTRAINT organization_memberships_role_check")
+      && baseSql.includes("CONSTRAINT organization_memberships_organization_id_user_id_key");
+    record('46. 001_base.sql uses live constraint names', ok, ok ? 'present' : 'MISSING'); }
+
+  { const baseSql = fs.readFileSync(BASE_SQL, 'utf8');
+    const ok = !baseSql.includes('auth.schema_migrations')
+      && !baseSql.includes('public.schema_migrations');
+    record('47. 001_base.sql does not touch Supabase migration ledgers', ok, ok ? 'absent' : 'PRESENT'); }
 
   console.log('');
   console.log('[MIG-TEST] Results:');

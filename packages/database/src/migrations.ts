@@ -278,6 +278,39 @@ function roleHasTablePrivilege(
 // among the checks forces PARTIAL_OR_DRIFTED and fails the run closed.
 // ---------------------------------------------------------------------------
 
+async function classify001Base(client: PoolClient): Promise<MigrationState> {
+  // V2-H.3G: base schema. Postconditions cover every app-owned base object
+  // the later migrations depend on. Deliberately does NOT check the FK to
+  // auth.users or the trigger on auth.users: those are conditional on the
+  // presence of the auth schema and are absent on a bare pgvector image,
+  // where 001 must still be classifiable as FULLY_APPLIED.
+  const checks = await Promise.all([
+    tableExists(client, 'app.organizations'),
+    tableExists(client, 'app.users'),
+    tableExists(client, 'app.projects'),
+    tableExists(client, 'app.organization_memberships'),
+    rlsEnabled(client, 'app.organizations'),
+    rlsEnabled(client, 'app.users'),
+    rlsEnabled(client, 'app.projects'),
+    rlsEnabled(client, 'app.organization_memberships'),
+    columnExists(client, 'app', 'users', 'full_name'),
+    columnExists(client, 'app', 'users', 'updated_at'),
+    columnExists(client, 'app', 'projects', 'description'),
+    constraintExists(
+      client,
+      'app.organization_memberships',
+      'organization_memberships_organization_id_user_id_key'
+    ),
+    constraintExists(
+      client,
+      'app.organization_memberships',
+      'organization_memberships_role_check'
+    ),
+    functionBodyContains(client, 'app', 'sync_user_from_auth', 'INSERT INTO app.users'),
+  ]);
+  return classifyFromPostconditions(checks);
+}
+
 async function classify002Tasks(client: PoolClient): Promise<MigrationState> {
   const checks = await Promise.all([
     tableExists(client, 'app.tasks'),
@@ -445,6 +478,7 @@ async function classify012OutreachDraftIdempotency(client: PoolClient): Promise<
 const MIGRATION_CLASSIFIERS: Readonly<
   Record<string, (client: PoolClient) => Promise<MigrationState>>
 > = Object.freeze({
+  '001_base': classify001Base,
   '002_tasks': classify002Tasks,
   '003_roles': classify003Roles,
   '004_user_context_rls': classify004UserContextRls,
