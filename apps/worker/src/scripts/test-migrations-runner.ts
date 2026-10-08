@@ -269,9 +269,13 @@ async function main(): Promise<void> {
     record('46. 001_base.sql uses live constraint names', ok, ok ? 'present' : 'MISSING'); }
 
   { const baseSql = fs.readFileSync(BASE_SQL, 'utf8');
-    const ok = !baseSql.includes('auth.schema_migrations')
-      && !baseSql.includes('public.schema_migrations');
-    record('47. 001_base.sql does not touch Supabase migration ledgers', ok, ok ? 'absent' : 'PRESENT'); }
+    // Strip SQL single-line comments (--...) before checking, so a
+    // header comment documenting what the migration does NOT touch
+    // does not falsely trip the assertion.
+    const sqlOnly = baseSql.replace(/^\s*--.*$/gm, '');
+    const ok = !sqlOnly.includes('auth.schema_migrations')
+      && !sqlOnly.includes('public.schema_migrations');
+    record('47. 001_base.sql does not touch Supabase migration ledgers (SQL only)', ok, ok ? 'absent' : 'PRESENT'); }
 
   console.log('');
   console.log('[MIG-TEST] Results:');
