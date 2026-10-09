@@ -15,6 +15,7 @@ import {
 } from '@agentic/database';
 import type { OutboxEvent, Task } from '@agentic/database';
 import { getTemporalClient } from '../temporalClient';
+import { isRecoveryPaused } from '../recovery/mode';
 
 const MAX_DISPATCH_ATTEMPTS = 5;
 const POLL_INTERVAL_MS = 2000;
@@ -74,6 +75,17 @@ async function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 export async function runDispatcher(signal: AbortSignal): Promise<void> {
+  // V2-H.4.6 - recovery gate. When paused, do not claim or dispatch any
+  // outbox event.
+  if (isRecoveryPaused()) {
+    log('warn', 'dispatcher suppressed: TASK_RECOVERY_MODE=paused');
+    while (!signal.aborted) {
+      await abortableSleep(POLL_INTERVAL_MS, signal);
+    }
+    log('info', 'dispatcher stopped (paused mode)');
+    return;
+  }
+
   log('info', 'dispatcher starting');
   while (!signal.aborted) {
     try {

@@ -30,6 +30,8 @@
  * names and provider names appear in diagnostics.
  */
 
+import { parseRecoveryMode } from './recovery/mode';
+
 const REQUIRED_VARS = [
   'DATABASE_URL',
   'DATABASE_URL_DISPATCHER',
@@ -121,4 +123,7 @@ export function validateWorkerStartupEnv(
         providerErrors.join('\n  - ')
     );
   }
+
+  // V2-H.4.6 - recovery gate validation (throws on invalid value).
+  parseRecoveryMode(env.TASK_RECOVERY_MODE);
 }

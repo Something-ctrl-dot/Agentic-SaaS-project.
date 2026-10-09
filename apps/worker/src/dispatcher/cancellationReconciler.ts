@@ -8,6 +8,7 @@ import {
   type CancellationCandidate,
 } from '@agentic/database';
 import { getTemporalClient } from '../temporalClient';
+import { isRecoveryPaused } from '../recovery/mode';
 
 const POLL_INTERVAL_MS = 5000;
 const BATCH_LIMIT = 50;
@@ -238,6 +239,16 @@ export async function processStaleWorkflowCandidate(
 }
 
 export async function runCancellationReconciler(signal: AbortSignal): Promise<void> {
+  // V2-H.4.6 - recovery gate.
+  if (isRecoveryPaused()) {
+    log('warn', 'cancellation reconciler suppressed: TASK_RECOVERY_MODE=paused');
+    while (!signal.aborted) {
+      await abortableSleep(POLL_INTERVAL_MS, signal);
+    }
+    log('info', 'cancellation reconciler stopped (paused mode)');
+    return;
+  }
+
   log('info', 'cancellation reconciler starting');
   while (!signal.aborted) {
     try {

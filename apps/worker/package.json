@@ -12,7 +12,10 @@
     "backup:health": "ts-node src/scripts/backup-health.ts",
     "test:backup": "ts-node src/scripts/test-backup.ts",
     "restore": "ts-node src/scripts/restore.ts",
-    "test:restore": "ts-node src/scripts/test-restore.ts"
+    "test:restore": "ts-node src/scripts/test-restore.ts",
+    "reconcile": "ts-node src/scripts/reconcile.ts",
+    "test:reconcile": "ts-node src/scripts/test-reconcile.ts",
+    "test:recovery-gate": "ts-node src/scripts/test-recovery-gate.ts"
   },
   "dependencies": {
     "@agentic/ai": "0.1.0",

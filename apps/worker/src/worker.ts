@@ -19,6 +19,7 @@ import { runLeaseRecovery } from './dispatcher/leaseRecovery';
 import { runCancellationReconciler } from './dispatcher/cancellationReconciler';
 import { closeTemporalClient } from './temporalClient';
 import { validateWorkerStartupEnv } from './env';
+import { isRecoveryPaused } from './recovery/mode';
 
 const TEMPORAL_ADDRESS = process.env.TEMPORAL_ADDRESS || 'localhost:7233';
 const TASK_QUEUE = process.env.TASK_QUEUE || 'default';
@@ -86,6 +87,23 @@ const COMPONENT_NAMES: string[] = [
 
 export async function main(overrides: LifecycleOverrides = {}): Promise<void> {
   validateWorkerStartupEnv();
+
+  // V2-H.4.6 - recovery gate. When paused, do not connect Temporal and
+  // do not start any long-running component. Wait for a shutdown signal,
+  // then exit cleanly so a supervisor does not restart-loop.
+  if (isRecoveryPaused()) {
+    logger.warn('TASK_RECOVERY_MODE=paused - worker startup suppressed', {
+      gate: 'recovery',
+      mode: 'paused',
+    });
+    await new Promise<void>((resolve) => {
+      const onSignal = () => resolve();
+      process.once('SIGINT', onSignal);
+      process.once('SIGTERM', onSignal);
+    });
+    logger.info('worker exiting cleanly from paused startup');
+    return;
+  }
 
   let phase: Phase = 'BOOTING';
   const abortController = new AbortController();
