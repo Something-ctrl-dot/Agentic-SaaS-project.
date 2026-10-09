@@ -1,0 +1,389 @@
+/**
+ * V2-H.4.4 — focused offline tests for the restore foundation.
+ *
+ * Behavioural where possible. No DB required. No network. No Temporal.
+ * The dynamic end-to-end drill is run separately from the terminal.
+ */
+
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import * as crypto from 'node:crypto';
+
+import { loadRestoreConfig, summarizeTarget } from '../backup/restore-config';
+import { encryptBuffer, decryptBlob, parseEncryptionKey } from '../backup/crypto';
+import { writeManifest, readManifest } from '../backup/manifest';
+import { sha256Buffer } from '../backup/checksum';
+import { verifyArtifact } from '../backup/verify';
+import type { BackupManifest } from '../backup/types';
+
+interface Result {
+  name: string;
+  pass: boolean;
+  detail: string;
+}
+const results: Result[] = [];
+function record(name: string, pass: boolean, detail = ''): void {
+  results.push({ name, pass, detail });
+}
+
+function withEnv<T>(env: Record<string, string | undefined>, fn: () => T): T {
+  const saved: Record<string, string | undefined> = {};
+  for (const k of Object.keys(env)) {
+    saved[k] = process.env[k];
+    if (env[k] === undefined) delete process.env[k];
+    else process.env[k] = env[k];
+  }
+  try {
+    return fn();
+  } finally {
+    for (const k of Object.keys(saved)) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+  }
+}
+
+function baseEnv(): Record<string, string> {
+  return {
+    RESTORE_TARGET_ENV: 'disposable',
+    RESTORE_TARGET_URL: 'postgres://postgres:test@localhost:55555/test_restore_1',
+    RESTORE_ARTIFACT_DIR: '/tmp/v2h44-artifacts-test',
+    BACKUP_ENCRYPTION_KEY: crypto.randomBytes(32).toString('base64'),
+    DATABASE_URL: '',
+  };
+}
+
+function freshManifest(overrides: Partial<BackupManifest> & { backup_id: string }): BackupManifest {
+  const base: BackupManifest = {
+    manifest_version: 1,
+    backup_id: overrides.backup_id,
+    created_at: '2026-10-08T00:00:00.000Z',
+    git_commit: 'addf3c8',
+    migration_range: { from: '001_base', to: '012_outreach_draft_idempotency' },
+    db_engine: 'postgresql',
+    db_version: null,
+    pgvector_required: true,
+    backup_format: 'pg_dump-custom',
+    scope: { schemas: ['app'], include_roles: false, include_auth: false },
+    retention_class: 'daily',
+    artifacts: {
+      dump_plain: { sha256: 'a'.repeat(64), bytes: 1 },
+      dump_encrypted: {
+        filename: overrides.backup_id + '.dump.enc',
+        sha256: 'b'.repeat(64),
+        bytes: 1,
+        algorithm: 'aes-256-gcm',
+        iv_base64: 'AAAAAAAAAAAAAAAA',
+        tag_base64: 'AAAAAAAAAAAAAAAAAAAAAA==',
+      },
+      roles_sql: null,
+    },
+  };
+  return { ...base, ...overrides };
+}
+
+async function main(): Promise<void> {
+  // ------- destination guard -------
+
+  // 1. missing RESTORE_TARGET_ENV
+  withEnv({ ...baseEnv(), RESTORE_TARGET_ENV: undefined }, () => {
+    let threw = false;
+    try { loadRestoreConfig(); } catch { threw = true; }
+    record('1. missing RESTORE_TARGET_ENV refused', threw, threw ? 'threw' : 'no throw');
+  });
+
+  // 2. env not "disposable"
+  withEnv({ ...baseEnv(), RESTORE_TARGET_ENV: 'production' }, () => {
+    let threw = false;
+    try { loadRestoreConfig(); } catch { threw = true; }
+    record('2. RESTORE_TARGET_ENV=production refused', threw, threw ? 'threw' : 'no throw');
+  });
+
+  // 3. URL does not use postgres scheme
+  withEnv({ ...baseEnv(), RESTORE_TARGET_URL: 'http://example.com/db' }, () => {
+    let threw = false;
+    try { loadRestoreConfig(); } catch { threw = true; }
+    record('3. non-postgres URL refused', threw, threw ? 'threw' : 'no throw');
+  });
+
+  // 4. db name not disposable
+  withEnv({ ...baseEnv(), RESTORE_TARGET_URL: 'postgres://u:p@localhost:55555/agentic' }, () => {
+    let threw = false;
+    try { loadRestoreConfig(); } catch { threw = true; }
+    record('4. db name "agentic" refused', threw, threw ? 'threw' : 'no throw');
+  });
+
+  // 5. host contains "prod"
+  withEnv({ ...baseEnv(), RESTORE_TARGET_URL: 'postgres://u:p@prod-db.example.com:5432/test_x' }, () => {
+    let threw = false;
+    try { loadRestoreConfig(); } catch { threw = true; }
+    record('5. host containing "prod" refused', threw, threw ? 'threw' : 'no throw');
+  });
+
+  // 6. host contains "shared"
+  withEnv({ ...baseEnv(), RESTORE_TARGET_URL: 'postgres://u:p@shared-db.local:5432/test_x' }, () => {
+    let threw = false;
+    try { loadRestoreConfig(); } catch { threw = true; }
+    record('6. host containing "shared" refused', threw, threw ? 'threw' : 'no throw');
+  });
+
+  // 7. matches DATABASE_URL
+  withEnv(
+    {
+      ...baseEnv(),
+      DATABASE_URL: 'postgres://postgres:test@localhost:5432/test_restore_1',
+      RESTORE_TARGET_URL: 'postgres://postgres:test@localhost:5432/test_restore_1',
+    },
+    () => {
+      let threw = false;
+      try { loadRestoreConfig(); } catch { threw = true; }
+      record('7. target matching DATABASE_URL refused', threw, threw ? 'threw' : 'no throw');
+    }
+  );
+
+  // 8. valid disposable config loads
+  withEnv(baseEnv(), () => {
+    let ok = false;
+    let detail = '';
+    try {
+      const cfg = loadRestoreConfig();
+      ok = cfg.targetEnv === 'disposable' && cfg.allowNonempty === false;
+      detail = 'env=' + cfg.targetEnv + ' keylen=' + cfg.encryptionKey.length;
+    } catch (e) {
+      detail = e instanceof Error ? e.message : String(e);
+    }
+    record('8. valid disposable config loads', ok, detail);
+  });
+
+  // 9. missing encryption key
+  withEnv({ ...baseEnv(), BACKUP_ENCRYPTION_KEY: undefined }, () => {
+    let threw = false;
+    try { loadRestoreConfig(); } catch { threw = true; }
+    record('9. missing BACKUP_ENCRYPTION_KEY refused', threw, threw ? 'threw' : 'no throw');
+  });
+
+  // 10. wrong length key
+  withEnv(
+    { ...baseEnv(), BACKUP_ENCRYPTION_KEY: Buffer.from('short').toString('base64') },
+    () => {
+      let threw = false;
+      try { loadRestoreConfig(); } catch { threw = true; }
+      record('10. wrong-length key refused', threw, threw ? 'threw' : 'no throw');
+    }
+  );
+
+  // 11. summarizeTarget shape
+  {
+    const s = summarizeTarget('postgres://u:p@localhost:5555/test_db');
+    record(
+      '11. summarizeTarget reports host and db',
+      s.host === 'localhost:5555' && s.db === 'test_db',
+      JSON.stringify(s)
+    );
+  }
+
+  // ------- preflight verify -------
+
+  // 12. verifyArtifact rejects missing file
+  {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'v2h44-t-'));
+    const id = 'bkp-test';
+    const m = freshManifest({ backup_id: id });
+    writeManifest(path.join(dir, id + '.manifest.json'), m);
+    const r = await verifyArtifact(
+      path.join(dir, id + '.dump.enc'), // does not exist
+      path.join(dir, id + '.manifest.json'),
+      crypto.randomBytes(32),
+      false
+    );
+    record('12. verifyArtifact rejects missing artifact', !r.ok, String(r.reason));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // 13. verifyArtifact detects SHA mismatch
+  {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'v2h44-t-'));
+    const id = 'bkp-test';
+    const key = crypto.randomBytes(32);
+    const plain = Buffer.from('some dump content for manifest test');
+    const enc = encryptBuffer(plain, key);
+    fs.writeFileSync(path.join(dir, id + '.dump.enc'), enc.blob);
+    const m = freshManifest({ backup_id: id });
+    m.artifacts.dump_plain.sha256 = sha256Buffer(plain);
+    m.artifacts.dump_plain.bytes = plain.length;
+    m.artifacts.dump_encrypted.sha256 = sha256Buffer(enc.blob);
+    m.artifacts.dump_encrypted.bytes = enc.blob.length;
+    writeManifest(path.join(dir, id + '.manifest.json'), m);
+    // corrupt encrypted file by one byte
+    const p = path.join(dir, id + '.dump.enc');
+    const b = fs.readFileSync(p);
+    b[b.length - 1] ^= 0x01;
+    fs.writeFileSync(p, b);
+    const r = await verifyArtifact(
+      p,
+      path.join(dir, id + '.manifest.json'),
+      key,
+      false
+    );
+    record('13. verifyArtifact detects encrypted corruption', !r.ok, String(r.reason));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // 14. verifyArtifact deep rejects wrong key
+  {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'v2h44-t-'));
+    const id = 'bkp-test';
+    const key = crypto.randomBytes(32);
+    const wrongKey = crypto.randomBytes(32);
+    const plain = Buffer.from('deep verify wrong key test');
+    const enc = encryptBuffer(plain, key);
+    fs.writeFileSync(path.join(dir, id + '.dump.enc'), enc.blob);
+    const m = freshManifest({ backup_id: id });
+    m.artifacts.dump_plain.sha256 = sha256Buffer(plain);
+    m.artifacts.dump_plain.bytes = plain.length;
+    m.artifacts.dump_encrypted.sha256 = sha256Buffer(enc.blob);
+    m.artifacts.dump_encrypted.bytes = enc.blob.length;
+    writeManifest(path.join(dir, id + '.manifest.json'), m);
+    const r = await verifyArtifact(
+      path.join(dir, id + '.dump.enc'),
+      path.join(dir, id + '.manifest.json'),
+      wrongKey,
+      true
+    );
+    record('14. verifyArtifact --deep rejects wrong key', !r.ok, String(r.reason));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // ------- manifest contract -------
+
+  // 15. readManifest rejects unsupported version
+  {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'v2h44-t-'));
+    const p = path.join(dir, 'bad.manifest.json');
+    fs.writeFileSync(p, JSON.stringify({ manifest_version: 2 }));
+    let threw = false;
+    try { readManifest(p); } catch { threw = true; }
+    record('15. manifest rejects manifest_version 2', threw, threw ? 'threw' : 'no throw');
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // 16. manifest round-trip
+  {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'v2h44-t-'));
+    const m = freshManifest({ backup_id: 'bkp-roundtrip' });
+    const p = path.join(dir, m.backup_id + '.manifest.json');
+    writeManifest(p, m);
+    const back = readManifest(p);
+    record('16. manifest write/read round-trip', back.backup_id === m.backup_id, 'ok');
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // ------- crypto -------
+
+  // 17. decrypt round-trip
+  {
+    const key = crypto.randomBytes(32);
+    const plain = Buffer.from('decryption round trip');
+    const { blob } = encryptBuffer(plain, key);
+    const back = decryptBlob(blob, key);
+    record('17. decrypt round-trip', back.equals(plain), 'ok');
+  }
+
+  // 18. GCM rejects tampered tag
+  {
+    const key = crypto.randomBytes(32);
+    const { blob } = encryptBuffer(Buffer.from('x'), key);
+    const tampered = Buffer.from(blob);
+    tampered[20] ^= 0xff; // inside tag
+    let threw = false;
+    try { decryptBlob(tampered, key); } catch { threw = true; }
+    record('18. GCM rejects tampered tag', threw, threw ? 'threw' : 'no throw');
+  }
+
+  // 19. parseEncryptionKey rejects wrong length
+  {
+    let threw = false;
+    try { parseEncryptionKey(Buffer.from('short').toString('base64')); }
+    catch { threw = true; }
+    record('19. parseEncryptionKey rejects short key', threw, threw ? 'threw' : 'no throw');
+  }
+
+  // 20. parseEncryptionKey accepts 32-byte key
+  {
+    const k = parseEncryptionKey(crypto.randomBytes(32).toString('base64'));
+    record('20. parseEncryptionKey accepts 32-byte key', k.length === 32, 'len=' + k.length);
+  }
+
+  // 21. RESTORE_ALLOW_NONEMPTY=1 flips allowNonempty
+  withEnv({ ...baseEnv(), RESTORE_ALLOW_NONEMPTY: '1' }, () => {
+    let ok = false;
+    try {
+      const cfg = loadRestoreConfig();
+      ok = cfg.allowNonempty === true;
+    } catch {
+      // ignore
+    }
+    record('21. RESTORE_ALLOW_NONEMPTY=1 enables override', ok, 'ok');
+  });
+
+  // 22. container mode requires container-conn
+  withEnv(
+    {
+      ...baseEnv(),
+      RESTORE_PG_RESTORE_CONTAINER: 'pg-container',
+      RESTORE_PG_RESTORE_CONTAINER_CONN: undefined,
+    },
+    () => {
+      let threw = false;
+      try { loadRestoreConfig(); } catch { threw = true; }
+      record('22. container mode without conn refused', threw, threw ? 'threw' : 'no throw');
+    }
+  );
+
+  // 23. extra protected host substrings honored
+  withEnv(
+    {
+      ...baseEnv(),
+      RESTORE_TARGET_URL: 'postgres://u:p@special-db.local:5432/test_x',
+      RESTORE_PROTECTED_HOSTS: 'special',
+    },
+    () => {
+      let threw = false;
+      try { loadRestoreConfig(); } catch { threw = true; }
+      record('23. extra protected host substring honored', threw, threw ? 'threw' : 'no throw');
+    }
+  );
+
+  // 24. artifact dir must be absolute
+  withEnv({ ...baseEnv(), RESTORE_ARTIFACT_DIR: 'relative/path' }, () => {
+    let threw = false;
+    try { loadRestoreConfig(); } catch { threw = true; }
+    record('24. relative RESTORE_ARTIFACT_DIR refused', threw, threw ? 'threw' : 'no throw');
+  });
+
+  // ------- summary -------
+  let pass = 0;
+  let allPass = true;
+  console.log('');
+  console.log('[RESTORE-TEST] Results:');
+  for (const r of results) {
+    console.log(
+      '  [' + (r.pass ? 'PASS' : 'FAIL') + '] ' + r.name + (r.detail ? ': ' + r.detail : '')
+    );
+    if (r.pass) pass++;
+    else allPass = false;
+  }
+  console.log('');
+  console.log('[RESTORE-TEST] ' + pass + '/' + results.length + ' passed');
+  if (!allPass) {
+    console.log('[RESTORE-TEST] SOME TESTS FAILED');
+    process.exit(1);
+  }
+  console.log('[RESTORE-TEST] All restore foundation tests passed');
+}
+
+main().catch((err) => {
+  console.error('[RESTORE-TEST] FATAL', err instanceof Error ? err.message : String(err));
+  process.exit(1);
+});

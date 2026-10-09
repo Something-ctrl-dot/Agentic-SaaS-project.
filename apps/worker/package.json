@@ -10,7 +10,9 @@
     "backup:verify": "ts-node src/scripts/backup-verify.ts",
     "backup:retention": "ts-node src/scripts/backup-retention.ts",
     "backup:health": "ts-node src/scripts/backup-health.ts",
-    "test:backup": "ts-node src/scripts/test-backup.ts"
+    "test:backup": "ts-node src/scripts/test-backup.ts",
+    "restore": "ts-node src/scripts/restore.ts",
+    "test:restore": "ts-node src/scripts/test-restore.ts"
   },
   "dependencies": {
     "@agentic/ai": "0.1.0",
