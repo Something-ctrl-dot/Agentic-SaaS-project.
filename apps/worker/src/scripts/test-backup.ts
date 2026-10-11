@@ -13,12 +13,14 @@ import * as crypto from 'node:crypto';
 import { sha256Buffer } from '../backup/checksum';
 import { encryptBuffer, decryptBlob, parseEncryptionKey } from '../backup/crypto';
 import { writeManifest, readManifest } from '../backup/manifest';
-import { isInside } from '../backup/config';
+import { isInside, loadBackupConfig } from '../backup/config';
 import { atomicRename, safeUnlink } from '../backup/paths';
 import { copyToSecondary, verifySecondary } from '../backup/destination';
 import { verifyArtifact } from '../backup/verify';
 import { computeRetentionPlan, applyRetention } from '../backup/retention';
 import { computeHealth } from '../backup/health';
+import { spawnWithTimeout } from '../backup/spawn-with-timeout';
+import { runPgDump } from '../backup/dump';
 import { log } from '../backup/log';
 import type { BackupManifest } from '../backup/types';
 
@@ -381,6 +383,279 @@ async function main(): Promise<void> {
   }
 
   // ---- summary ----
+  // ------- V2-H.4.7B.0: bounded pg_dump timeout -------
+  {
+    const t0 = Date.now();
+    const r = await spawnWithTimeout({
+      cmd: 'sleep',
+      args: ['0.1'],
+      timeoutMs: 5000,
+      graceMs: 500,
+      killConfirmMs: 1000,
+    });
+    const dt = Date.now() - t0;
+    record(
+      '24. spawnWithTimeout: fast child completes before timeout',
+      r.code === 0 && r.timedOut === false && r.terminationUnconfirmed === false,
+      'code=' + r.code + ' timedOut=' + r.timedOut + ' dt=' + dt
+    );
+  }
+  {
+    const t0 = Date.now();
+    const r = await spawnWithTimeout({
+      cmd: 'sleep',
+      args: ['10'],
+      timeoutMs: 150,
+      graceMs: 300,
+      killConfirmMs: 1000,
+    });
+    const dt = Date.now() - t0;
+    record(
+      '25. spawnWithTimeout: slow child is timed out via SIGTERM',
+      r.timedOut === true && r.signal === 'SIGTERM' && dt < 3000,
+      'timedOut=' + r.timedOut + ' signal=' + r.signal + ' dt=' + dt
+    );
+  }
+  {
+    let threw = false;
+    try {
+      await spawnWithTimeout({
+        cmd: 'sleep', args: ['0.1'],
+        timeoutMs: 0, graceMs: 0, killConfirmMs: 0,
+      });
+    } catch { threw = true; }
+    record('26. spawnWithTimeout: timeoutMs=0 rejected', threw, threw ? 'threw' : 'no throw');
+  }
+  {
+    let threw = false;
+    try {
+      await spawnWithTimeout({
+        cmd: 'sleep', args: ['0.1'],
+        timeoutMs: 1000, graceMs: -1, killConfirmMs: 0,
+      });
+    } catch { threw = true; }
+    record('27. spawnWithTimeout: negative graceMs rejected', threw, threw ? 'threw' : 'no throw');
+  }
+  {
+    const orig = process.env.BACKUP_PG_DUMP_TIMEOUT_MS;
+    process.env.BACKUP_PG_DUMP_TIMEOUT_MS = 'not-a-number';
+    let threw = false;
+    try { (await import('../backup/config')).loadBackupConfig(); } catch { threw = true; }
+    if (orig === undefined) delete process.env.BACKUP_PG_DUMP_TIMEOUT_MS;
+    else process.env.BACKUP_PG_DUMP_TIMEOUT_MS = orig;
+    record('28. config: non-numeric BACKUP_PG_DUMP_TIMEOUT_MS rejected', threw, threw ? 'threw' : 'no throw');
+  }
+  {
+    const orig = process.env.BACKUP_PG_DUMP_TIMEOUT_MS;
+    process.env.BACKUP_PG_DUMP_TIMEOUT_MS = '-1';
+    let threw = false;
+    try { (await import('../backup/config')).loadBackupConfig(); } catch { threw = true; }
+    if (orig === undefined) delete process.env.BACKUP_PG_DUMP_TIMEOUT_MS;
+    else process.env.BACKUP_PG_DUMP_TIMEOUT_MS = orig;
+    record('29. config: negative BACKUP_PG_DUMP_TIMEOUT_MS rejected', threw, threw ? 'threw' : 'no throw');
+  }
+  {
+    const orig = process.env.BACKUP_PG_DUMP_TIMEOUT_MS;
+    process.env.BACKUP_PG_DUMP_TIMEOUT_MS = '1.5';
+    let threw = false;
+    try { (await import('../backup/config')).loadBackupConfig(); } catch { threw = true; }
+    if (orig === undefined) delete process.env.BACKUP_PG_DUMP_TIMEOUT_MS;
+    else process.env.BACKUP_PG_DUMP_TIMEOUT_MS = orig;
+    record('30. config: non-integer BACKUP_PG_DUMP_TIMEOUT_MS rejected', threw, threw ? 'threw' : 'no throw');
+  }
+  {
+    const orig = process.env.BACKUP_PG_DUMP_TIMEOUT_MS;
+    process.env.BACKUP_PG_DUMP_TIMEOUT_MS = '30 * 60 * 1000';
+    let threw = false;
+    try { (await import('../backup/config')).loadBackupConfig(); } catch { threw = true; }
+    if (orig === undefined) delete process.env.BACKUP_PG_DUMP_TIMEOUT_MS;
+    else process.env.BACKUP_PG_DUMP_TIMEOUT_MS = orig;
+    record('31. config: non-numeric expression rejected', threw, threw ? 'threw' : 'no throw');
+  }
+  // ------- V2-H.4.7B.0.1: additional timeout test coverage -------
+  {
+    // Child installs a SIGTERM handler that ignores the signal. Only SIGKILL can stop it.
+    const t0 = Date.now();
+    const r = await spawnWithTimeout({
+      cmd: 'node',
+      args: ['-e', 'process.on("SIGTERM",()=>{});setInterval(()=>{},1000)'],
+      timeoutMs: 150,
+      graceMs: 300,
+      killConfirmMs: 2000,
+    });
+    const dt = Date.now() - t0;
+    record(
+      '32. spawnWithTimeout: SIGKILL escalation when child ignores SIGTERM',
+      r.timedOut === true && r.signal === 'SIGKILL' && r.terminationUnconfirmed === false && dt < 2500,
+      'timedOut=' + r.timedOut + ' signal=' + r.signal + ' unconf=' + r.terminationUnconfirmed + ' dt=' + dt
+    );
+  }
+  {
+    // V2-H.4.7B.0.2 - deterministic unconfirmed-termination test.
+    // Inject a fake child that never emits 'close', so the hard-stop
+    // timer must win regardless of host timing.
+    const { EventEmitter } = await import('node:events');
+    const fakeChild: any = new EventEmitter();
+    fakeChild.stdout = null;
+    fakeChild.stderr = null;
+    fakeChild.stdin = null;
+    fakeChild.kill = (_sig: string) => true;
+    const spawnOverride = (_cmd: string, _args: readonly string[], _opts: unknown) => fakeChild;
+
+    const t0 = Date.now();
+    const r = await spawnWithTimeout({
+      cmd: 'unused',
+      args: [],
+      timeoutMs: 100,
+      graceMs: 50,
+      killConfirmMs: 100,
+      testOnlySpawnOverride: spawnOverride,
+    });
+    const dt = Date.now() - t0;
+    record(
+      '33. spawnWithTimeout: unconfirmed termination when child never closes',
+      r.timedOut === true && r.terminationUnconfirmed === true && dt < 500,
+      'timedOut=' + r.timedOut + ' unconf=' + r.terminationUnconfirmed + ' dt=' + dt
+    );
+  }
+  {
+    // V2-H.4.7B.0.2 - full CLI end-to-end. Spawn the real backup CLI with a
+    // fake pg_dump that emits partial output then hangs. Expect: exit 1,
+    // "timed out" in output, and zero artifacts left in the primary dir.
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'v2h47b02-'));
+    const primaryDir = path.join(tmpDir, 'primary');
+    fs.mkdirSync(primaryDir, { recursive: true });
+
+    const fakeDump = path.join(tmpDir, 'fake-pg-dump.sh');
+    fs.writeFileSync(fakeDump, '#!/bin/sh\nprintf "partial dump data"\nexec sleep 30\n');
+    fs.chmodSync(fakeDump, 0o755);
+
+    const repoRoot = path.join(__dirname, '..', '..', '..', '..');
+    const workerDir = path.join(repoRoot, 'apps', 'worker');
+
+    const { spawn: spawnCli } = await import('node:child_process');
+
+    const cliResult = await new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
+      const child = spawnCli('npx', ['ts-node', 'src/scripts/backup.ts'], {
+        cwd: workerDir,
+        env: {
+          ...process.env,
+          DATABASE_URL_SUPERUSER: 'postgres://placeholder:placeholder@localhost:5432/placeholder',
+          BACKUP_PRIMARY_DIR: primaryDir,
+          BACKUP_ENCRYPTION_KEY: Buffer.alloc(32).toString('base64'),
+          BACKUP_PG_DUMP_TIMEOUT_MS: '150',
+          PG_DUMP_PATH: fakeDump,
+          BACKUP_SCHEMAS: 'app',
+          BACKUP_SECONDARY_DIR: '',
+          // Force native mode regardless of the parent shell's env.
+          PG_DUMP_CONTAINER: '',
+          PG_DUMP_CONTAINER_CONN: '',
+        },
+      });
+      let out = '', err = '';
+      child.stdout.on('data', (c: Buffer) => { out += c.toString(); });
+      child.stderr.on('data', (c: Buffer) => { err += c.toString(); });
+      const guard = setTimeout(() => {
+        try { child.kill('SIGKILL'); } catch {}
+        resolve({ code: -1, out, err: err + ' (test-side timeout)' });
+      }, 15000);
+      child.on('close', (code: number | null) => { clearTimeout(guard); resolve({ code, out, err }); });
+    });
+
+    const remaining = fs.readdirSync(primaryDir);
+    const encFiles = remaining.filter((f) => f.endsWith('.dump.enc'));
+    const manifestFiles = remaining.filter((f) => f.endsWith('.manifest.json'));
+    const tmpFiles = remaining.filter((f) => f.includes('.tmp.'));
+
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+
+    const combined = cliResult.out + cliResult.err;
+    record(
+      '34. runBackup CLI: pg_dump timeout fails closed with cleanup',
+      cliResult.code === 1 &&
+        /timed out/i.test(combined) &&
+        encFiles.length === 0 &&
+        manifestFiles.length === 0 &&
+        tmpFiles.length === 0,
+      'code=' + cliResult.code +
+        ' enc=' + encFiles.length +
+        ' manifest=' + manifestFiles.length +
+        ' tmp=' + tmpFiles.length +
+        ' tail=' + combined.slice(-160).replace(/\n/g, '|')
+    );
+  }
+  {
+    // Empty string env: optionalEnv returns null → default applies.
+    const saved = saveEnv(['DATABASE_URL_SUPERUSER','BACKUP_PRIMARY_DIR','BACKUP_ENCRYPTION_KEY','BACKUP_PG_DUMP_TIMEOUT_MS']);
+    process.env.DATABASE_URL_SUPERUSER = 'postgres://placeholder';
+    process.env.BACKUP_PRIMARY_DIR = '/tmp/placeholder-v2h47b01';
+    process.env.BACKUP_ENCRYPTION_KEY = Buffer.alloc(32).toString('base64');
+    process.env.BACKUP_PG_DUMP_TIMEOUT_MS = '';
+    let ok = false; let detail = '';
+    try {
+      const cfg = loadBackupConfig();
+      ok = cfg.pgDumpTimeoutMs === 30 * 60 * 1000;
+      detail = 'pgDumpTimeoutMs=' + cfg.pgDumpTimeoutMs;
+    } catch (err) {
+      detail = 'threw: ' + (err instanceof Error ? err.message : String(err));
+    } finally { restoreEnv(saved); }
+    record('35. config: empty value uses documented 30-minute default', ok, detail);
+  }
+  {
+    const saved = saveEnv(['DATABASE_URL_SUPERUSER','BACKUP_PRIMARY_DIR','BACKUP_ENCRYPTION_KEY','BACKUP_PG_DUMP_TIMEOUT_MS']);
+    process.env.DATABASE_URL_SUPERUSER = 'postgres://placeholder';
+    process.env.BACKUP_PRIMARY_DIR = '/tmp/placeholder-v2h47b01';
+    process.env.BACKUP_ENCRYPTION_KEY = Buffer.alloc(32).toString('base64');
+    process.env.BACKUP_PG_DUMP_TIMEOUT_MS = '0';
+    let threw = false;
+    try { loadBackupConfig(); } catch { threw = true; }
+    restoreEnv(saved);
+    record('36. config: "0" rejected', threw, threw ? 'threw' : 'no throw');
+  }
+  {
+    const saved = saveEnv(['DATABASE_URL_SUPERUSER','BACKUP_PRIMARY_DIR','BACKUP_ENCRYPTION_KEY','BACKUP_PG_DUMP_TIMEOUT_MS']);
+    process.env.DATABASE_URL_SUPERUSER = 'postgres://placeholder';
+    process.env.BACKUP_PRIMARY_DIR = '/tmp/placeholder-v2h47b01';
+    process.env.BACKUP_ENCRYPTION_KEY = Buffer.alloc(32).toString('base64');
+    process.env.BACKUP_PG_DUMP_TIMEOUT_MS = '99999999999999';
+    let threw = false;
+    try { loadBackupConfig(); } catch { threw = true; }
+    restoreEnv(saved);
+    record('37. config: value above int32 timer ceiling rejected', threw, threw ? 'threw' : 'no throw');
+  }
+  {
+    const saved = saveEnv(['DATABASE_URL_SUPERUSER','BACKUP_PRIMARY_DIR','BACKUP_ENCRYPTION_KEY','BACKUP_PG_DUMP_TIMEOUT_MS']);
+    process.env.DATABASE_URL_SUPERUSER = 'postgres://placeholder';
+    process.env.BACKUP_PRIMARY_DIR = '/tmp/placeholder-v2h47b01';
+    process.env.BACKUP_ENCRYPTION_KEY = Buffer.alloc(32).toString('base64');
+    process.env.BACKUP_PG_DUMP_TIMEOUT_MS = '123abc';
+    let threw = false;
+    try { loadBackupConfig(); } catch { threw = true; }
+    restoreEnv(saved);
+    record('38. config: trailing non-numeric characters rejected', threw, threw ? 'threw' : 'no throw');
+  }
+  {
+    const saved = saveEnv(['DATABASE_URL_SUPERUSER','BACKUP_PRIMARY_DIR','BACKUP_ENCRYPTION_KEY','BACKUP_PG_DUMP_TIMEOUT_MS']);
+    process.env.DATABASE_URL_SUPERUSER = 'postgres://placeholder';
+    process.env.BACKUP_PRIMARY_DIR = '/tmp/placeholder-v2h47b01';
+    process.env.BACKUP_ENCRYPTION_KEY = Buffer.alloc(32).toString('base64');
+    process.env.BACKUP_PG_DUMP_TIMEOUT_MS = '0x10';
+    let threw = false;
+    try { loadBackupConfig(); } catch { threw = true; }
+    restoreEnv(saved);
+    record('39. config: hex notation rejected', threw, threw ? 'threw' : 'no throw');
+  }
+  {
+    // Regression guard: backup.ts must retain safeUnlink(plainTmp) inside a finally block.
+    const repoRoot = path.join(__dirname, '..', '..', '..', '..');
+    const src = fs.readFileSync(path.join(repoRoot, 'apps', 'worker', 'src', 'scripts', 'backup.ts'), 'utf8');
+    const ok = /finally\s*\{[^}]*safeUnlink\(plainTmp\)/.test(src);
+    record(
+      '40. backup.ts: safeUnlink(plainTmp) retained inside finally',
+      ok,
+      ok ? 'present' : 'MISSING'
+    );
+  }
   let pass = 0;
   let allPass = true;
   console.log('');
@@ -397,6 +672,20 @@ async function main(): Promise<void> {
     process.exit(1);
   }
   console.log('[BACKUP-TEST] All backup foundation tests passed');
+
+  // ------- env save/restore helpers (V2-H.4.7B.0.1) -------
+  function saveEnv(names: string[]): Record<string, string | undefined> {
+    const out: Record<string, string | undefined> = {};
+    for (const n of names) out[n] = process.env[n];
+    return out;
+  }
+  function restoreEnv(saved: Record<string, string | undefined>): void {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+
 }
 
 main().catch((err) => {

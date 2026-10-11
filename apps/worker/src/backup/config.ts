@@ -60,6 +60,30 @@ function parseSchemas(raw: string): string[] {
   return parts;
 }
 
+// V2-H.4.7B.0.1 — Node's setTimeout uses a signed int32 for the delay.
+// Values above this are clamped to 1 ms by Node itself, silently
+// truncating the intended timeout.
+const MAX_SAFE_TIMEOUT_MS = 2147483647;
+
+// Strict: digits only. Rejects "1e3", "0x10", " 42 ", "007abc", "1.5", etc.
+const POSITIVE_INT_RE = /^[0-9]+$/;
+
+function parseTimeoutMs(name: string, raw: string | null, fallback: number): number {
+  if (raw === null) return fallback;
+  if (!POSITIVE_INT_RE.test(raw)) {
+    throw new Error(name + " must be a positive integer (digits only); got: " + raw);
+  }
+  const n = Number(raw);
+  if (!Number.isSafeInteger(n) || n <= 0) {
+    throw new Error(name + " must be a positive integer; got: " + raw);
+  }
+  if (n > MAX_SAFE_TIMEOUT_MS) {
+    throw new Error(
+      name + " exceeds the maximum supported timer value of " + MAX_SAFE_TIMEOUT_MS + " ms; got: " + raw
+    );
+  }
+  return n;
+}
 function parseRetentionClass(raw: string | null): RetentionClass {
   const v = (raw ?? 'daily').toLowerCase();
   if (v !== 'daily' && v !== 'weekly') {
@@ -89,6 +113,13 @@ export function loadBackupConfig(): ParsedEnvForBackup {
   const schemas = parseSchemas(optionalEnv('BACKUP_SCHEMAS') ?? 'app,auth');
   const includeRoles = (optionalEnv('BACKUP_INCLUDE_ROLES') ?? '0') === '1';
   const retentionClass = parseRetentionClass(optionalEnv('BACKUP_RETENTION_CLASS'));
+  // V2-H.4.7B.0 — soft timeout for pg_dump. Provisional default of 30 min;
+  // not an RPO guarantee. Override via BACKUP_PG_DUMP_TIMEOUT_MS.
+  const pgDumpTimeoutMs = parseTimeoutMs(
+    "BACKUP_PG_DUMP_TIMEOUT_MS",
+    optionalEnv("BACKUP_PG_DUMP_TIMEOUT_MS"),
+    30 * 60 * 1000
+  );
   const migrationsDir = path.join(
     repoRoot(),
     'packages',
@@ -118,5 +149,6 @@ export function loadBackupConfig(): ParsedEnvForBackup {
     pgDumpContainer: container,
     pgDumpContainerConn: containerConn,
     pgDumpPath,
+    pgDumpTimeoutMs,
   };
 }

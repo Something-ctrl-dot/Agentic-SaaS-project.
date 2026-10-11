@@ -49,6 +49,8 @@ export interface BackupConfig {
   pgDumpMode: 'native' | 'container';
   pgDumpContainer: string | null;
   pgDumpContainerConn: string | null;
+  /** V2-H.4.7B.0 — soft timeout for the pg_dump subprocess. */
+  pgDumpTimeoutMs: number;
 }
 
 export interface BackupResult {

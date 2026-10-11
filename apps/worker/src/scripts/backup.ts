@@ -112,6 +112,7 @@ async function main(): Promise<void> {
       dbConnection: cfg.dbConnection,
       schemas: cfg.schemas,
       outFile: plainTmp,
+      timeoutMs: cfg.pgDumpTimeoutMs,
     });
 
     const plainBuf = fs.readFileSync(plainTmp);
