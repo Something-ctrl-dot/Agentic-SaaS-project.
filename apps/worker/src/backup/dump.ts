@@ -157,39 +157,80 @@ export interface RolesDumpOptions {
   pgDumpContainerConn: string | null;
   dbConnection: string;
   outFile: string;
+  /** V2-H.4.7B.2 — soft timeout for the pg_dumpall subprocess. */
+  timeoutMs: number;
 }
 
 export async function runRolesDump(opts: RolesDumpOptions): Promise<void> {
   const mode = opts.mode;
   const container = opts.pgDumpContainer;
   const outFile = opts.outFile;
+  const timeoutMs = opts.timeoutMs;
 
-  if (mode === 'container') {
-    if (!container) {
-      throw new Error('container mode requires PG_DUMP_CONTAINER');
-    }
-    await new Promise<void>((resolve, reject) => {
-      const out = fs.createWriteStream(outFile, { flags: 'wx' });
-      const child = spawn(
-        'docker',
-        ['exec', container, 'pg_dumpall', '--roles-only'],
-        { stdio: ['ignore', 'pipe', 'pipe'] }
-      );
-      let err = '';
-      child.stdout.pipe(out);
-      child.stderr.on('data', (c: Buffer) => { err += c.toString('utf8'); });
-      child.on('error', (e: Error) => { out.end(); reject(e); });
-      child.on('close', (code: number | null) => {
-        out.end(() => {
-          if (code === 0) resolve();
-          else reject(new Error('pg_dumpall failed: ' + err));
-        });
-      });
+  if (mode !== 'container') {
+    throw new Error(
+      'BACKUP_INCLUDE_ROLES=1 in native mode requires libpq env; ' +
+        'set PG_DUMP_CONTAINER for role capture in this phase'
+    );
+  }
+  if (!container) {
+    throw new Error('container mode requires PG_DUMP_CONTAINER');
+  }
+
+  const out = fs.createWriteStream(outFile, { flags: 'wx' });
+  let stderrTail = '';
+
+  let result;
+  try {
+    result = await spawnWithTimeout({
+      cmd: 'docker',
+      args: ['exec', container, 'pg_dumpall', '--roles-only'],
+      timeoutMs,
+      graceMs: KILL_GRACE_MS,
+      killConfirmMs: KILL_CONFIRM_MS,
+      stdoutTo: out,
+      onStderr: (chunk) => {
+        stderrTail = (stderrTail + chunk.toString('utf8')).slice(-STDERR_TAIL_BYTES);
+      },
+      onTimeout: (kind) => {
+        log('warn', 'pg_dumpall.timeout.' + kind, { timeoutMs });
+      },
     });
+  } catch (err) {
+    if (!out.writableEnded) {
+      await new Promise<void>((resolve) => out.end(() => resolve()));
+    }
+    throw err;
+  }
+
+  if (!out.writableEnded) {
+    await new Promise<void>((resolve, reject) => {
+      out.end((err?: Error | null) => (err ? reject(err) : resolve()));
+    });
+  }
+
+  if (result.terminationUnconfirmed) {
+    throw new Error(
+      'pg_dumpall termination could not be confirmed after timeout (killConfirmMs exceeded)'
+    );
+  }
+
+  if (result.timedOut) {
+    throw new Error(
+      'pg_dumpall timed out after ' +
+        timeoutMs +
+        'ms' +
+        (result.signal ? ' (signal=' + result.signal + ')' : '')
+    );
+  }
+
+  if (result.code === 0) {
     return;
   }
+
   throw new Error(
-    'BACKUP_INCLUDE_ROLES=1 in native mode requires libpq env; ' +
-      'set PG_DUMP_CONTAINER for role capture in this phase'
+    'pg_dumpall exited ' +
+      (result.signal ? 'signal=' + result.signal : 'code=' + result.code) +
+      (stderrTail ? ' :: ' + stderrTail : '')
   );
 }

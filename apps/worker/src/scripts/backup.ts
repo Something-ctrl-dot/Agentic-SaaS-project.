@@ -132,6 +132,7 @@ async function main(): Promise<void> {
         pgDumpContainerConn: cfg.pgDumpContainerConn,
         dbConnection: cfg.dbConnection,
         outFile: rolesTmp,
+        timeoutMs: cfg.pgDumpallTimeoutMs,
       });
       const rolesBuf = fs.readFileSync(rolesTmp);
       rolesInfo = {

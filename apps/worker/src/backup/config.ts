@@ -120,6 +120,12 @@ export function loadBackupConfig(): ParsedEnvForBackup {
     optionalEnv("BACKUP_PG_DUMP_TIMEOUT_MS"),
     30 * 60 * 1000
   );
+  // V2-H.4.7B.2 — soft timeout for pg_dumpall (roles-only). Provisional 30 min.
+  const pgDumpallTimeoutMs = parseTimeoutMs(
+    "BACKUP_PG_DUMPALL_TIMEOUT_MS",
+    optionalEnv("BACKUP_PG_DUMPALL_TIMEOUT_MS"),
+    30 * 60 * 1000
+  );
   const migrationsDir = path.join(
     repoRoot(),
     'packages',
@@ -150,5 +156,6 @@ export function loadBackupConfig(): ParsedEnvForBackup {
     pgDumpContainerConn: containerConn,
     pgDumpPath,
     pgDumpTimeoutMs,
+    pgDumpallTimeoutMs,
   };
 }

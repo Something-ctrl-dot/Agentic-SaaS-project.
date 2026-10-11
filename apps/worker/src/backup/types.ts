@@ -51,6 +51,8 @@ export interface BackupConfig {
   pgDumpContainerConn: string | null;
   /** V2-H.4.7B.0 — soft timeout for the pg_dump subprocess. */
   pgDumpTimeoutMs: number;
+  /** V2-H.4.7B.2 — soft timeout for the pg_dumpall roles subprocess. */
+  pgDumpallTimeoutMs: number;
 }
 
 export interface BackupResult {

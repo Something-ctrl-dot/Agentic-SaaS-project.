@@ -20,7 +20,7 @@ import { verifyArtifact } from '../backup/verify';
 import { computeRetentionPlan, applyRetention } from '../backup/retention';
 import { computeHealth } from '../backup/health';
 import { spawnWithTimeout } from '../backup/spawn-with-timeout';
-import { runPgDump } from '../backup/dump';
+import { runPgDump, runRolesDump } from '../backup/dump';
 import { log } from '../backup/log';
 import type { BackupManifest } from '../backup/types';
 
@@ -654,6 +654,262 @@ async function main(): Promise<void> {
       '40. backup.ts: safeUnlink(plainTmp) retained inside finally',
       ok,
       ok ? 'present' : 'MISSING'
+    );
+  }
+  // ------- V2-H.4.7B.2: bounded pg_dumpall roles-dump -------
+  {
+    // Success path: fake `docker` shim that emits roles SQL and exits 0.
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'v2h47b2-'));
+    const shimDir = path.join(tmpDir, 'bin');
+    fs.mkdirSync(shimDir, { recursive: true });
+    const shim = path.join(shimDir, 'docker');
+    fs.writeFileSync(shim, '#!/bin/sh\nprintf \'CREATE ROLE app_user;\n\'\nexit 0\n');
+    fs.chmodSync(shim, 0o755);
+    const outFile = path.join(tmpDir, 'roles.sql');
+    const savedPath = process.env.PATH;
+    process.env.PATH = shimDir + ':' + (savedPath ?? '');
+    let threw = false;
+    let detail = '';
+    try {
+      await runRolesDump({
+        mode: 'container',
+        pgDumpPath: 'pg_dumpall',
+        pgDumpContainer: 'unused',
+        pgDumpContainerConn: null,
+        dbConnection: 'unused',
+        outFile,
+        timeoutMs: 5000,
+      });
+    } catch (err) {
+      threw = true;
+      detail = err instanceof Error ? err.message : String(err);
+    }
+    const body = fs.existsSync(outFile) ? fs.readFileSync(outFile, 'utf8') : '';
+    process.env.PATH = savedPath;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    record(
+      '41. runRolesDump: success path with fake docker shim',
+      !threw && /CREATE ROLE app_user/.test(body),
+      'threw=' + threw + ' bodyLen=' + body.length + (detail ? ' detail=' + detail : '')
+    );
+  }
+  {
+    // Timeout: fake docker shim that hangs; must reject with `timed out`.
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'v2h47b2-'));
+    const shimDir = path.join(tmpDir, 'bin');
+    fs.mkdirSync(shimDir, { recursive: true });
+    const shim = path.join(shimDir, 'docker');
+    fs.writeFileSync(shim, '#!/bin/sh\nprintf \'partial\'\nexec sleep 30\n');
+    fs.chmodSync(shim, 0o755);
+    const outFile = path.join(tmpDir, 'roles.sql');
+    const savedPath = process.env.PATH;
+    process.env.PATH = shimDir + ':' + (savedPath ?? '');
+    const t0 = Date.now();
+    let threw = false;
+    let msg = '';
+    try {
+      await runRolesDump({
+        mode: 'container',
+        pgDumpPath: 'pg_dumpall',
+        pgDumpContainer: 'unused',
+        pgDumpContainerConn: null,
+        dbConnection: 'unused',
+        outFile,
+        timeoutMs: 150,
+      });
+    } catch (err) {
+      threw = true;
+      msg = err instanceof Error ? err.message : String(err);
+    }
+    const dt = Date.now() - t0;
+    process.env.PATH = savedPath;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    record(
+      '42. runRolesDump: pg_dumpall timeout rejects and writes no manifest',
+      threw === true && /timed out/i.test(msg) && dt < 3000,
+      'threw=' + threw + ' dt=' + dt + ' msg=' + msg.slice(0, 100)
+    );
+  }
+  {
+    // Native mode still throws the existing "requires libpq env" error.
+    let threw = false;
+    let msg = '';
+    try {
+      await runRolesDump({
+        mode: 'native',
+        pgDumpPath: 'pg_dumpall',
+        pgDumpContainer: null,
+        pgDumpContainerConn: null,
+        dbConnection: 'unused',
+        outFile: '/tmp/v2h47b2-unused.sql',
+        timeoutMs: 1000,
+      });
+    } catch (err) {
+      threw = true;
+      msg = err instanceof Error ? err.message : String(err);
+    }
+    record(
+      '43. runRolesDump: native mode preserves existing throw behavior',
+      threw === true && /requires libpq env|requires PG_DUMP_CONTAINER/.test(msg),
+      'threw=' + threw + ' msg=' + msg.slice(0, 100)
+    );
+  }
+  {
+    // Container mode without a container name still throws.
+    let threw = false;
+    try {
+      await runRolesDump({
+        mode: 'container',
+        pgDumpPath: 'pg_dumpall',
+        pgDumpContainer: null,
+        pgDumpContainerConn: null,
+        dbConnection: 'unused',
+        outFile: '/tmp/v2h47b2-unused2.sql',
+        timeoutMs: 1000,
+      });
+    } catch { threw = true; }
+    record(
+      '44. runRolesDump: container mode without PG_DUMP_CONTAINER throws',
+      threw, threw ? 'threw' : 'no throw'
+    );
+  }
+  {
+    // Config: empty BACKUP_PG_DUMPALL_TIMEOUT_MS uses the 30-min default.
+    const saved = saveEnv(['DATABASE_URL_SUPERUSER','BACKUP_PRIMARY_DIR','BACKUP_ENCRYPTION_KEY','BACKUP_PG_DUMPALL_TIMEOUT_MS']);
+    process.env.DATABASE_URL_SUPERUSER = 'postgres://placeholder';
+    process.env.BACKUP_PRIMARY_DIR = '/tmp/placeholder-v2h47b2';
+    process.env.BACKUP_ENCRYPTION_KEY = Buffer.alloc(32).toString('base64');
+    process.env.BACKUP_PG_DUMPALL_TIMEOUT_MS = '';
+    let ok = false; let detail = '';
+    try {
+      const cfg = loadBackupConfig();
+      ok = cfg.pgDumpallTimeoutMs === 30 * 60 * 1000;
+      detail = 'pgDumpallTimeoutMs=' + cfg.pgDumpallTimeoutMs;
+    } catch (err) { detail = 'threw: ' + (err instanceof Error ? err.message : String(err)); }
+    restoreEnv(saved);
+    record('45. config: empty BACKUP_PG_DUMPALL_TIMEOUT_MS uses 30-min default', ok, detail);
+  }
+  {
+    const saved = saveEnv(['DATABASE_URL_SUPERUSER','BACKUP_PRIMARY_DIR','BACKUP_ENCRYPTION_KEY','BACKUP_PG_DUMPALL_TIMEOUT_MS']);
+    process.env.DATABASE_URL_SUPERUSER = 'postgres://placeholder';
+    process.env.BACKUP_PRIMARY_DIR = '/tmp/placeholder-v2h47b2';
+    process.env.BACKUP_ENCRYPTION_KEY = Buffer.alloc(32).toString('base64');
+    process.env.BACKUP_PG_DUMPALL_TIMEOUT_MS = '0';
+    let threw = false;
+    try { loadBackupConfig(); } catch { threw = true; }
+    restoreEnv(saved);
+    record('46. config: BACKUP_PG_DUMPALL_TIMEOUT_MS="0" rejected', threw, threw ? 'threw' : 'no throw');
+  }
+  {
+    const saved = saveEnv(['DATABASE_URL_SUPERUSER','BACKUP_PRIMARY_DIR','BACKUP_ENCRYPTION_KEY','BACKUP_PG_DUMPALL_TIMEOUT_MS']);
+    process.env.DATABASE_URL_SUPERUSER = 'postgres://placeholder';
+    process.env.BACKUP_PRIMARY_DIR = '/tmp/placeholder-v2h47b2';
+    process.env.BACKUP_ENCRYPTION_KEY = Buffer.alloc(32).toString('base64');
+    process.env.BACKUP_PG_DUMPALL_TIMEOUT_MS = '99999999999999';
+    let threw = false;
+    try { loadBackupConfig(); } catch { threw = true; }
+    restoreEnv(saved);
+    record('47. config: BACKUP_PG_DUMPALL_TIMEOUT_MS above int32 ceiling rejected', threw, threw ? 'threw' : 'no throw');
+  }
+  {
+    const saved = saveEnv(['DATABASE_URL_SUPERUSER','BACKUP_PRIMARY_DIR','BACKUP_ENCRYPTION_KEY','BACKUP_PG_DUMPALL_TIMEOUT_MS']);
+    process.env.DATABASE_URL_SUPERUSER = 'postgres://placeholder';
+    process.env.BACKUP_PRIMARY_DIR = '/tmp/placeholder-v2h47b2';
+    process.env.BACKUP_ENCRYPTION_KEY = Buffer.alloc(32).toString('base64');
+    process.env.BACKUP_PG_DUMPALL_TIMEOUT_MS = '1.5';
+    let threw = false;
+    try { loadBackupConfig(); } catch { threw = true; }
+    restoreEnv(saved);
+    record('48. config: BACKUP_PG_DUMPALL_TIMEOUT_MS non-integer rejected', threw, threw ? 'threw' : 'no throw');
+  }
+  {
+    // V2-H.4.7B.2.1 - CLI end-to-end for roles-dump timeout.
+    // A fake 'docker' shim serves BOTH the primary pg_dump and the
+    // pg_dumpall roles dump (container mode drives both via PATH).
+    // Primary: emits bytes, exits 0. Roles: emits partial output, hangs.
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'v2h47b21-'));
+    const shimDir = path.join(tmpDir, 'bin');
+    const primaryDir = path.join(tmpDir, 'primary');
+    fs.mkdirSync(shimDir, { recursive: true });
+    fs.mkdirSync(primaryDir, { recursive: true });
+
+    const shim = path.join(shimDir, 'docker');
+    fs.writeFileSync(
+      shim,
+      '#!/bin/sh\n' +
+      'case "$*" in\n' +
+      '  *pg_dumpall*)\n' +
+      '    printf "partial roles output"\n' +
+      '    exec sleep 30\n' +
+      '    ;;\n' +
+      '  *pg_dump*)\n' +
+      '    printf "fake custom dump bytes"\n' +
+      '    exit 0\n' +
+      '    ;;\n' +
+      '  *)\n' +
+      '    printf "shim: unrecognized args" >&2\n' +
+      '    exit 2\n' +
+      '    ;;\n' +
+      'esac\n'
+    );
+    fs.chmodSync(shim, 0o755);
+
+    const repoRoot = path.join(__dirname, '..', '..', '..', '..');
+    const workerDir = path.join(repoRoot, 'apps', 'worker');
+
+    const { spawn: spawnCli } = await import('node:child_process');
+
+    const cliResult = await new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
+      const child = spawnCli('npx', ['ts-node', 'src/scripts/backup.ts'], {
+        cwd: workerDir,
+        env: {
+          ...process.env,
+          PATH: shimDir + ':' + (process.env.PATH ?? ''),
+          DATABASE_URL_SUPERUSER: 'postgres://placeholder:placeholder@localhost:5432/placeholder',
+          BACKUP_PRIMARY_DIR: primaryDir,
+          BACKUP_ENCRYPTION_KEY: Buffer.alloc(32).toString('base64'),
+          BACKUP_SCHEMAS: 'app',
+          BACKUP_SECONDARY_DIR: '',
+          PG_DUMP_CONTAINER: 'dummy-container',
+          PG_DUMP_CONTAINER_CONN: 'postgres://dummy:dummy@dummy:5432/dummy',
+          BACKUP_INCLUDE_ROLES: '1',
+          BACKUP_PG_DUMP_TIMEOUT_MS: '5000',
+          BACKUP_PG_DUMPALL_TIMEOUT_MS: '200',
+        },
+      });
+      let out = '', err = '';
+      child.stdout.on('data', (c: Buffer) => { out += c.toString(); });
+      child.stderr.on('data', (c: Buffer) => { err += c.toString(); });
+      const guard = setTimeout(() => {
+        try { child.kill('SIGKILL'); } catch {}
+        resolve({ code: -1, out, err: err + ' (test-side timeout)' });
+      }, 20000);
+      child.on('close', (code: number | null) => { clearTimeout(guard); resolve({ code, out, err }); });
+    });
+
+    const remaining = fs.readdirSync(primaryDir);
+    const encFiles = remaining.filter((f) => f.endsWith('.dump.enc'));
+    const manifestFiles = remaining.filter((f) => f.endsWith('.manifest.json'));
+    const rolesFiles = remaining.filter((f) => f.endsWith('.roles.sql'));
+    const tmpFiles = remaining.filter((f) => f.includes('.tmp.'));
+
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+
+    const combined = cliResult.out + cliResult.err;
+    record(
+      '49. runBackup CLI: pg_dumpall timeout fails closed with cleanup',
+      cliResult.code === 1 &&
+        /pg_dumpall timed out/i.test(combined) &&
+        encFiles.length === 0 &&
+        manifestFiles.length === 0 &&
+        rolesFiles.length === 0 &&
+        tmpFiles.length === 0,
+      'code=' + cliResult.code +
+        ' enc=' + encFiles.length +
+        ' manifest=' + manifestFiles.length +
+        ' roles=' + rolesFiles.length +
+        ' tmp=' + tmpFiles.length +
+        ' tail=' + combined.slice(-200).replace(/\n/g, '|')
     );
   }
   let pass = 0;
