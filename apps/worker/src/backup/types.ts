@@ -53,6 +53,8 @@ export interface BackupConfig {
   pgDumpTimeoutMs: number;
   /** V2-H.4.7B.2 — soft timeout for the pg_dumpall roles subprocess. */
   pgDumpallTimeoutMs: number;
+  /** V2-H.4.7B.3 — overall end-to-end backup attempt deadline (monotonic). */
+  attemptTimeoutMs: number;
 }
 
 export interface BackupResult {

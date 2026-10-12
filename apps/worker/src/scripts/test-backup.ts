@@ -912,6 +912,677 @@ async function main(): Promise<void> {
         ' tail=' + combined.slice(-200).replace(/\n/g, '|')
     );
   }
+
+  // ------- V2-H.4.7B.3: end-to-end attempt deadline -------
+  {
+    const saved = saveEnv(['DATABASE_URL_SUPERUSER','BACKUP_PRIMARY_DIR','BACKUP_ENCRYPTION_KEY','BACKUP_ATTEMPT_TIMEOUT_MS']);
+    process.env.DATABASE_URL_SUPERUSER = 'postgres://placeholder';
+    process.env.BACKUP_PRIMARY_DIR = '/tmp/placeholder-v2h47b3';
+    process.env.BACKUP_ENCRYPTION_KEY = Buffer.alloc(32).toString('base64');
+    process.env.BACKUP_ATTEMPT_TIMEOUT_MS = '';
+    let ok = false; let detail = '';
+    try {
+      const cfg = loadBackupConfig();
+      ok = cfg.attemptTimeoutMs === 90 * 60 * 1000;
+      detail = 'attemptTimeoutMs=' + cfg.attemptTimeoutMs;
+    } catch (err) { detail = 'threw: ' + (err instanceof Error ? err.message : String(err)); }
+    restoreEnv(saved);
+    record('50. config: empty BACKUP_ATTEMPT_TIMEOUT_MS uses 90-min default', ok, detail);
+  }
+  {
+    const saved = saveEnv(['DATABASE_URL_SUPERUSER','BACKUP_PRIMARY_DIR','BACKUP_ENCRYPTION_KEY','BACKUP_ATTEMPT_TIMEOUT_MS']);
+    process.env.DATABASE_URL_SUPERUSER = 'postgres://placeholder';
+    process.env.BACKUP_PRIMARY_DIR = '/tmp/placeholder-v2h47b3';
+    process.env.BACKUP_ENCRYPTION_KEY = Buffer.alloc(32).toString('base64');
+    process.env.BACKUP_ATTEMPT_TIMEOUT_MS = '0';
+    let threw = false;
+    try { loadBackupConfig(); } catch { threw = true; }
+    restoreEnv(saved);
+    record('51. config: BACKUP_ATTEMPT_TIMEOUT_MS="0" rejected', threw, threw ? 'threw' : 'no throw');
+  }
+  {
+    const saved = saveEnv(['DATABASE_URL_SUPERUSER','BACKUP_PRIMARY_DIR','BACKUP_ENCRYPTION_KEY','BACKUP_ATTEMPT_TIMEOUT_MS']);
+    process.env.DATABASE_URL_SUPERUSER = 'postgres://placeholder';
+    process.env.BACKUP_PRIMARY_DIR = '/tmp/placeholder-v2h47b3';
+    process.env.BACKUP_ENCRYPTION_KEY = Buffer.alloc(32).toString('base64');
+    process.env.BACKUP_ATTEMPT_TIMEOUT_MS = '1.5';
+    let threw = false;
+    try { loadBackupConfig(); } catch { threw = true; }
+    restoreEnv(saved);
+    record('52. config: BACKUP_ATTEMPT_TIMEOUT_MS non-integer rejected', threw, threw ? 'threw' : 'no throw');
+  }
+  {
+    const saved = saveEnv(['DATABASE_URL_SUPERUSER','BACKUP_PRIMARY_DIR','BACKUP_ENCRYPTION_KEY','BACKUP_ATTEMPT_TIMEOUT_MS']);
+    process.env.DATABASE_URL_SUPERUSER = 'postgres://placeholder';
+    process.env.BACKUP_PRIMARY_DIR = '/tmp/placeholder-v2h47b3';
+    process.env.BACKUP_ENCRYPTION_KEY = Buffer.alloc(32).toString('base64');
+    process.env.BACKUP_ATTEMPT_TIMEOUT_MS = '99999999999999';
+    let threw = false;
+    try { loadBackupConfig(); } catch { threw = true; }
+    restoreEnv(saved);
+    record('53. config: BACKUP_ATTEMPT_TIMEOUT_MS above int32 ceiling rejected', threw, threw ? 'threw' : 'no throw');
+  }
+  {
+    // CLI: overall deadline limits primary dump when stage timeout is longer.
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'v2h47b3-'));
+    const shimDir = path.join(tmpDir, 'bin');
+    const primaryDir = path.join(tmpDir, 'primary');
+    fs.mkdirSync(shimDir, { recursive: true });
+    fs.mkdirSync(primaryDir, { recursive: true });
+    const shim = path.join(shimDir, 'docker');
+    fs.writeFileSync(shim, '#!/bin/sh\nprintf "partial"\nexec sleep 30\n');
+    fs.chmodSync(shim, 0o755);
+    const repoRoot = path.join(__dirname, '..', '..', '..', '..');
+    const workerDir = path.join(repoRoot, 'apps', 'worker');
+    const { spawn: spawnCli } = await import('node:child_process');
+    const cliResult = await new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
+      const child = spawnCli('npx', ['ts-node', 'src/scripts/backup.ts'], {
+        cwd: workerDir,
+        env: {
+          ...process.env,
+          PATH: shimDir + ':' + (process.env.PATH ?? ''),
+          DATABASE_URL_SUPERUSER: 'postgres://placeholder',
+          BACKUP_PRIMARY_DIR: primaryDir,
+          BACKUP_ENCRYPTION_KEY: Buffer.alloc(32).toString('base64'),
+          BACKUP_SCHEMAS: 'app',
+          BACKUP_SECONDARY_DIR: '',
+          PG_DUMP_CONTAINER: 'dummy',
+          PG_DUMP_CONTAINER_CONN: 'postgres://dummy:dummy@dummy:5432/dummy',
+          BACKUP_INCLUDE_ROLES: '0',
+          BACKUP_PG_DUMP_TIMEOUT_MS: '10000',
+          BACKUP_ATTEMPT_TIMEOUT_MS: '200',
+        },
+      });
+      let out = '', err = '';
+      child.stdout.on('data', (c: Buffer) => { out += c.toString(); });
+      child.stderr.on('data', (c: Buffer) => { err += c.toString(); });
+      const guard = setTimeout(() => {
+        try { child.kill('SIGKILL'); } catch {}
+        resolve({ code: -1, out, err: err + ' (test-side timeout)' });
+      }, 20000);
+      child.on('close', (code: number | null) => { clearTimeout(guard); resolve({ code, out, err }); });
+    });
+    const remaining = fs.readdirSync(primaryDir);
+    const enc = remaining.filter((f) => f.endsWith('.dump.enc')).length;
+    const mf = remaining.filter((f) => f.endsWith('.manifest.json')).length;
+    const tmp = remaining.filter((f) => f.includes('.tmp.')).length;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    const combined = cliResult.out + cliResult.err;
+    record(
+      '54. CLI: overall deadline limits primary dump',
+      cliResult.code === 1 && /attempt deadline exceeded/i.test(combined) && enc === 0 && mf === 0 && tmp === 0,
+      'code=' + cliResult.code + ' enc=' + enc + ' mf=' + mf + ' tmp=' + tmp +
+        ' tail=' + combined.slice(-160).replace(/\n/g, '|')
+    );
+  }
+  {
+    // CLI: overall deadline limits roles dump (pg_dump fast, pg_dumpall hangs).
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'v2h47b3-'));
+    const shimDir = path.join(tmpDir, 'bin');
+    const primaryDir = path.join(tmpDir, 'primary');
+    fs.mkdirSync(shimDir, { recursive: true });
+    fs.mkdirSync(primaryDir, { recursive: true });
+    const shim = path.join(shimDir, 'docker');
+    fs.writeFileSync(
+      shim,
+      '#!/bin/sh\ncase "$*" in\n  *pg_dumpall*) printf "partial roles"\nexec sleep 30 ;;\n  *pg_dump*) printf "fake dump bytes"\nexit 0 ;;\n  *) exit 2 ;;\nesac\n'
+    );
+    fs.chmodSync(shim, 0o755);
+    const repoRoot = path.join(__dirname, '..', '..', '..', '..');
+    const workerDir = path.join(repoRoot, 'apps', 'worker');
+    const { spawn: spawnCli } = await import('node:child_process');
+    const cliResult = await new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
+      const child = spawnCli('npx', ['ts-node', 'src/scripts/backup.ts'], {
+        cwd: workerDir,
+        env: {
+          ...process.env,
+          PATH: shimDir + ':' + (process.env.PATH ?? ''),
+          DATABASE_URL_SUPERUSER: 'postgres://placeholder',
+          BACKUP_PRIMARY_DIR: primaryDir,
+          BACKUP_ENCRYPTION_KEY: Buffer.alloc(32).toString('base64'),
+          BACKUP_SCHEMAS: 'app',
+          BACKUP_SECONDARY_DIR: '',
+          PG_DUMP_CONTAINER: 'dummy',
+          PG_DUMP_CONTAINER_CONN: 'postgres://dummy:dummy@dummy:5432/dummy',
+          BACKUP_INCLUDE_ROLES: '1',
+          BACKUP_PG_DUMP_TIMEOUT_MS: '5000',
+          BACKUP_PG_DUMPALL_TIMEOUT_MS: '10000',
+          BACKUP_ATTEMPT_TIMEOUT_MS: '500',
+        },
+      });
+      let out = '', err = '';
+      child.stdout.on('data', (c: Buffer) => { out += c.toString(); });
+      child.stderr.on('data', (c: Buffer) => { err += c.toString(); });
+      const guard = setTimeout(() => {
+        try { child.kill('SIGKILL'); } catch {}
+        resolve({ code: -1, out, err: err + ' (test-side timeout)' });
+      }, 20000);
+      child.on('close', (code: number | null) => { clearTimeout(guard); resolve({ code, out, err }); });
+    });
+    const remaining = fs.readdirSync(primaryDir);
+    const enc = remaining.filter((f) => f.endsWith('.dump.enc')).length;
+    const mf = remaining.filter((f) => f.endsWith('.manifest.json')).length;
+    const roles = remaining.filter((f) => f.endsWith('.roles.sql')).length;
+    const tmp = remaining.filter((f) => f.includes('.tmp.')).length;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    const combined = cliResult.out + cliResult.err;
+    record(
+      '55. CLI: overall deadline limits roles dump',
+      cliResult.code === 1 && /attempt deadline exceeded/i.test(combined) &&
+        enc === 0 && mf === 0 && roles === 0 && tmp === 0,
+      'code=' + cliResult.code + ' enc=' + enc + ' mf=' + mf + ' roles=' + roles + ' tmp=' + tmp +
+        ' tail=' + combined.slice(-160).replace(/\n/g, '|')
+    );
+  }
+  {
+    // CLI: budget carries over — slow primary reduces roles remaining budget.
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'v2h47b3-'));
+    const shimDir = path.join(tmpDir, 'bin');
+    const primaryDir = path.join(tmpDir, 'primary');
+    fs.mkdirSync(shimDir, { recursive: true });
+    fs.mkdirSync(primaryDir, { recursive: true });
+    const shim = path.join(shimDir, 'docker');
+    fs.writeFileSync(
+      shim,
+      '#!/bin/sh\ncase "$*" in\n  *pg_dumpall*) sleep 0.3\nprintf "roles"\nexit 0 ;;\n  *pg_dump*) sleep 0.35\nprintf "fake dump bytes"\nexit 0 ;;\n  *) exit 2 ;;\nesac\n'
+    );
+    fs.chmodSync(shim, 0o755);
+    const repoRoot = path.join(__dirname, '..', '..', '..', '..');
+    const workerDir = path.join(repoRoot, 'apps', 'worker');
+    const { spawn: spawnCli } = await import('node:child_process');
+    const cliResult = await new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
+      const child = spawnCli('npx', ['ts-node', 'src/scripts/backup.ts'], {
+        cwd: workerDir,
+        env: {
+          ...process.env,
+          PATH: shimDir + ':' + (process.env.PATH ?? ''),
+          DATABASE_URL_SUPERUSER: 'postgres://placeholder',
+          BACKUP_PRIMARY_DIR: primaryDir,
+          BACKUP_ENCRYPTION_KEY: Buffer.alloc(32).toString('base64'),
+          BACKUP_SCHEMAS: 'app',
+          BACKUP_SECONDARY_DIR: '',
+          PG_DUMP_CONTAINER: 'dummy',
+          PG_DUMP_CONTAINER_CONN: 'postgres://dummy:dummy@dummy:5432/dummy',
+          BACKUP_INCLUDE_ROLES: '1',
+          BACKUP_PG_DUMP_TIMEOUT_MS: '10000',
+          BACKUP_PG_DUMPALL_TIMEOUT_MS: '10000',
+          BACKUP_ATTEMPT_TIMEOUT_MS: '500',
+        },
+      });
+      let out = '', err = '';
+      child.stdout.on('data', (c: Buffer) => { out += c.toString(); });
+      child.stderr.on('data', (c: Buffer) => { err += c.toString(); });
+      const guard = setTimeout(() => {
+        try { child.kill('SIGKILL'); } catch {}
+        resolve({ code: -1, out, err: err + ' (test-side timeout)' });
+      }, 20000);
+      child.on('close', (code: number | null) => { clearTimeout(guard); resolve({ code, out, err }); });
+    });
+    const remaining = fs.readdirSync(primaryDir);
+    const enc = remaining.filter((f) => f.endsWith('.dump.enc')).length;
+    const mf = remaining.filter((f) => f.endsWith('.manifest.json')).length;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    const combined = cliResult.out + cliResult.err;
+    record(
+      '56. CLI: budget carries over (slow primary starves roles)',
+      cliResult.code === 1 && /attempt deadline exceeded/i.test(combined) && enc === 0 && mf === 0,
+      'code=' + cliResult.code + ' enc=' + enc + ' mf=' + mf +
+        ' tail=' + combined.slice(-160).replace(/\n/g, '|')
+    );
+  }
+  {
+    // CLI: success within deadline preserves existing behavior.
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'v2h47b3-'));
+    const shimDir = path.join(tmpDir, 'bin');
+    const primaryDir = path.join(tmpDir, 'primary');
+    fs.mkdirSync(shimDir, { recursive: true });
+    fs.mkdirSync(primaryDir, { recursive: true });
+    const shim = path.join(shimDir, 'docker');
+    fs.writeFileSync(
+      shim,
+      '#!/bin/sh\ncase "$*" in\n  *pg_dumpall*) printf "CREATE ROLE app_user;\n"\nexit 0 ;;\n  *pg_dump*) printf "fake custom dump bytes"\nexit 0 ;;\n  *) exit 2 ;;\nesac\n'
+    );
+    fs.chmodSync(shim, 0o755);
+    const repoRoot = path.join(__dirname, '..', '..', '..', '..');
+    const workerDir = path.join(repoRoot, 'apps', 'worker');
+    const { spawn: spawnCli } = await import('node:child_process');
+    const cliResult = await new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
+      const child = spawnCli('npx', ['ts-node', 'src/scripts/backup.ts'], {
+        cwd: workerDir,
+        env: {
+          ...process.env,
+          PATH: shimDir + ':' + (process.env.PATH ?? ''),
+          DATABASE_URL_SUPERUSER: 'postgres://placeholder',
+          BACKUP_PRIMARY_DIR: primaryDir,
+          BACKUP_ENCRYPTION_KEY: Buffer.alloc(32).toString('base64'),
+          BACKUP_SCHEMAS: 'app',
+          BACKUP_SECONDARY_DIR: '',
+          PG_DUMP_CONTAINER: 'dummy',
+          PG_DUMP_CONTAINER_CONN: 'postgres://dummy:dummy@dummy:5432/dummy',
+          BACKUP_INCLUDE_ROLES: '1',
+          BACKUP_PG_DUMP_TIMEOUT_MS: '5000',
+          BACKUP_PG_DUMPALL_TIMEOUT_MS: '5000',
+          BACKUP_ATTEMPT_TIMEOUT_MS: '5000',
+        },
+      });
+      let out = '', err = '';
+      child.stdout.on('data', (c: Buffer) => { out += c.toString(); });
+      child.stderr.on('data', (c: Buffer) => { err += c.toString(); });
+      const guard = setTimeout(() => {
+        try { child.kill('SIGKILL'); } catch {}
+        resolve({ code: -1, out, err: err + ' (test-side timeout)' });
+      }, 20000);
+      child.on('close', (code: number | null) => { clearTimeout(guard); resolve({ code, out, err }); });
+    });
+    const remaining = fs.readdirSync(primaryDir);
+    const enc = remaining.filter((f) => f.endsWith('.dump.enc')).length;
+    const mf = remaining.filter((f) => f.endsWith('.manifest.json')).length;
+    const roles = remaining.filter((f) => f.endsWith('.roles.sql')).length;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    record(
+      '57. CLI: success within deadline publishes enc + manifest + roles',
+      cliResult.code === 0 && enc === 1 && mf === 1 && roles === 1,
+      'code=' + cliResult.code + ' enc=' + enc + ' mf=' + mf + ' roles=' + roles
+    );
+  }
+  {
+    // CLI: attempt timeout must not leave a secondary-copy artifact.
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'v2h47b3-'));
+    const shimDir = path.join(tmpDir, 'bin');
+    const primaryDir = path.join(tmpDir, 'primary');
+    const secondaryDir = path.join(tmpDir, 'secondary');
+    fs.mkdirSync(shimDir, { recursive: true });
+    fs.mkdirSync(primaryDir, { recursive: true });
+    fs.mkdirSync(secondaryDir, { recursive: true });
+    const shim = path.join(shimDir, 'docker');
+    fs.writeFileSync(
+      shim,
+      '#!/bin/sh\ncase "$*" in\n  *pg_dumpall*) printf "partial"\nexec sleep 30 ;;\n  *pg_dump*) printf "fake dump bytes"\nexit 0 ;;\n  *) exit 2 ;;\nesac\n'
+    );
+    fs.chmodSync(shim, 0o755);
+    const repoRoot = path.join(__dirname, '..', '..', '..', '..');
+    const workerDir = path.join(repoRoot, 'apps', 'worker');
+    const { spawn: spawnCli } = await import('node:child_process');
+    const cliResult = await new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
+      const child = spawnCli('npx', ['ts-node', 'src/scripts/backup.ts'], {
+        cwd: workerDir,
+        env: {
+          ...process.env,
+          PATH: shimDir + ':' + (process.env.PATH ?? ''),
+          DATABASE_URL_SUPERUSER: 'postgres://placeholder',
+          BACKUP_PRIMARY_DIR: primaryDir,
+          BACKUP_SECONDARY_DIR: secondaryDir,
+          BACKUP_ENCRYPTION_KEY: Buffer.alloc(32).toString('base64'),
+          BACKUP_SCHEMAS: 'app',
+          PG_DUMP_CONTAINER: 'dummy',
+          PG_DUMP_CONTAINER_CONN: 'postgres://dummy:dummy@dummy:5432/dummy',
+          BACKUP_INCLUDE_ROLES: '1',
+          BACKUP_PG_DUMP_TIMEOUT_MS: '5000',
+          BACKUP_PG_DUMPALL_TIMEOUT_MS: '10000',
+          BACKUP_ATTEMPT_TIMEOUT_MS: '500',
+        },
+      });
+      let out = '', err = '';
+      child.stdout.on('data', (c: Buffer) => { out += c.toString(); });
+      child.stderr.on('data', (c: Buffer) => { err += c.toString(); });
+      const guard = setTimeout(() => {
+        try { child.kill('SIGKILL'); } catch {}
+        resolve({ code: -1, out, err: err + ' (test-side timeout)' });
+      }, 20000);
+      child.on('close', (code: number | null) => { clearTimeout(guard); resolve({ code, out, err }); });
+    });
+    const secondaryContents = fs.readdirSync(secondaryDir);
+    const secondaryEnc = secondaryContents.filter((f) => f.endsWith('.dump.enc')).length;
+    const secondaryMf = secondaryContents.filter((f) => f.endsWith('.manifest.json')).length;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    const combined = cliResult.out + cliResult.err;
+    record(
+      '58. CLI: attempt timeout leaves secondary destination empty',
+      cliResult.code === 1 && /attempt deadline exceeded/i.test(combined) &&
+        secondaryEnc === 0 && secondaryMf === 0,
+      'code=' + cliResult.code + ' secondaryEnc=' + secondaryEnc + ' secondaryMf=' + secondaryMf
+    );
+  }
+
+
+  // ------- V2-H.4.7B.3.1: manifest published last, secondary tracked -------
+  {
+    // Test 59: secondary write failure prevents manifest publication.
+    // Make the secondary dir read-only so copyToSecondary fails. The
+    // primary dump + encryption succeed; copyToSecondary fails; the
+    // success manifest must NOT be published; primary enc must be cleaned up.
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'v2h47b31-'));
+    const shimDir = path.join(tmpDir, 'bin');
+    const primaryDir = path.join(tmpDir, 'primary');
+    const secondaryDir = path.join(tmpDir, 'secondary');
+    fs.mkdirSync(shimDir, { recursive: true });
+    fs.mkdirSync(primaryDir, { recursive: true });
+    fs.mkdirSync(secondaryDir, { recursive: true });
+    fs.chmodSync(secondaryDir, 0o500); // read+execute, no write
+
+    const shim = path.join(shimDir, 'docker');
+    fs.writeFileSync(
+      shim,
+      '#!/bin/sh\ncase "$*" in\n  *pg_dumpall*) printf "CREATE ROLE app_user;\n"\nexit 0 ;;\n  *pg_dump*) printf "fake dump bytes"\nexit 0 ;;\n  *) exit 2 ;;\nesac\n'
+    );
+    fs.chmodSync(shim, 0o755);
+
+    const repoRoot = path.join(__dirname, '..', '..', '..', '..');
+    const workerDir = path.join(repoRoot, 'apps', 'worker');
+    const { spawn: spawnCli } = await import('node:child_process');
+
+    const cliResult = await new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
+      const child = spawnCli('npx', ['ts-node', 'src/scripts/backup.ts'], {
+        cwd: workerDir,
+        env: {
+          ...process.env,
+          PATH: shimDir + ':' + (process.env.PATH ?? ''),
+          DATABASE_URL_SUPERUSER: 'postgres://placeholder',
+          BACKUP_PRIMARY_DIR: primaryDir,
+          BACKUP_SECONDARY_DIR: secondaryDir,
+          BACKUP_ENCRYPTION_KEY: Buffer.alloc(32).toString('base64'),
+          BACKUP_SCHEMAS: 'app',
+          PG_DUMP_CONTAINER: 'dummy',
+          PG_DUMP_CONTAINER_CONN: 'postgres://dummy:dummy@dummy:5432/dummy',
+          BACKUP_INCLUDE_ROLES: '1',
+          BACKUP_PG_DUMP_TIMEOUT_MS: '5000',
+          BACKUP_PG_DUMPALL_TIMEOUT_MS: '5000',
+          BACKUP_ATTEMPT_TIMEOUT_MS: '5000',
+        },
+      });
+      let out = '', err = '';
+      child.stdout.on('data', (c: Buffer) => { out += c.toString(); });
+      child.stderr.on('data', (c: Buffer) => { err += c.toString(); });
+      const guard = setTimeout(() => {
+        try { child.kill('SIGKILL'); } catch {}
+        resolve({ code: -1, out, err: err + ' (test-side timeout)' });
+      }, 20000);
+      child.on('close', (code: number | null) => { clearTimeout(guard); resolve({ code, out, err }); });
+    });
+
+    const primaryContents = fs.readdirSync(primaryDir);
+    const pEnc = primaryContents.filter((f) => f.endsWith('.dump.enc')).length;
+    const pMf = primaryContents.filter((f) => f.endsWith('.manifest.json')).length;
+    const pTmp = primaryContents.filter((f) => f.includes('.tmp.')).length;
+
+    fs.chmodSync(secondaryDir, 0o700);
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+
+    const combined = cliResult.out + cliResult.err;
+    record(
+      '59. CLI: secondary write failure prevents manifest publication',
+      cliResult.code === 1 && pEnc === 0 && pMf === 0 && pTmp === 0,
+      'code=' + cliResult.code + ' pEnc=' + pEnc + ' pMf=' + pMf + ' pTmp=' + pTmp +
+        ' tail=' + combined.slice(-200).replace(/\n/g, '|')
+    );
+  }
+  {
+    // Test 60: success with secondary enabled publishes both sides atomically.
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'v2h47b31-'));
+    const shimDir = path.join(tmpDir, 'bin');
+    const primaryDir = path.join(tmpDir, 'primary');
+    const secondaryDir = path.join(tmpDir, 'secondary');
+    fs.mkdirSync(shimDir, { recursive: true });
+    fs.mkdirSync(primaryDir, { recursive: true });
+    fs.mkdirSync(secondaryDir, { recursive: true });
+
+    const shim = path.join(shimDir, 'docker');
+    fs.writeFileSync(
+      shim,
+      '#!/bin/sh\ncase "$*" in\n  *pg_dumpall*) printf "CREATE ROLE app_user;\n"\nexit 0 ;;\n  *pg_dump*) printf "fake custom dump bytes"\nexit 0 ;;\n  *) exit 2 ;;\nesac\n'
+    );
+    fs.chmodSync(shim, 0o755);
+
+    const repoRoot = path.join(__dirname, '..', '..', '..', '..');
+    const workerDir = path.join(repoRoot, 'apps', 'worker');
+    const { spawn: spawnCli } = await import('node:child_process');
+
+    const cliResult = await new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
+      const child = spawnCli('npx', ['ts-node', 'src/scripts/backup.ts'], {
+        cwd: workerDir,
+        env: {
+          ...process.env,
+          PATH: shimDir + ':' + (process.env.PATH ?? ''),
+          DATABASE_URL_SUPERUSER: 'postgres://placeholder',
+          BACKUP_PRIMARY_DIR: primaryDir,
+          BACKUP_SECONDARY_DIR: secondaryDir,
+          BACKUP_ENCRYPTION_KEY: Buffer.alloc(32).toString('base64'),
+          BACKUP_SCHEMAS: 'app',
+          PG_DUMP_CONTAINER: 'dummy',
+          PG_DUMP_CONTAINER_CONN: 'postgres://dummy:dummy@dummy:5432/dummy',
+          BACKUP_INCLUDE_ROLES: '1',
+          BACKUP_PG_DUMP_TIMEOUT_MS: '5000',
+          BACKUP_PG_DUMPALL_TIMEOUT_MS: '5000',
+          BACKUP_ATTEMPT_TIMEOUT_MS: '5000',
+        },
+      });
+      let out = '', err = '';
+      child.stdout.on('data', (c: Buffer) => { out += c.toString(); });
+      child.stderr.on('data', (c: Buffer) => { err += c.toString(); });
+      const guard = setTimeout(() => {
+        try { child.kill('SIGKILL'); } catch {}
+        resolve({ code: -1, out, err: err + ' (test-side timeout)' });
+      }, 20000);
+      child.on('close', (code: number | null) => { clearTimeout(guard); resolve({ code, out, err }); });
+    });
+
+    const pContents = fs.readdirSync(primaryDir);
+    const pEnc = pContents.filter((f) => f.endsWith('.dump.enc')).length;
+    const pMf = pContents.filter((f) => f.endsWith('.manifest.json')).length;
+    const pRoles = pContents.filter((f) => f.endsWith('.roles.sql')).length;
+    const pTmp = pContents.filter((f) => f.includes('.tmp.')).length;
+
+    const sContents = fs.readdirSync(secondaryDir);
+    const sEnc = sContents.filter((f) => f.endsWith('.dump.enc')).length;
+    const sMf = sContents.filter((f) => f.endsWith('.manifest.json')).length;
+    const sRoles = sContents.filter((f) => f.endsWith('.roles.sql')).length;
+    const sTmp = sContents.filter((f) => f.includes('.tmp.')).length;
+
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+
+    record(
+      '60. CLI: success with secondary publishes both sides cleanly',
+      cliResult.code === 0 &&
+        pEnc === 1 && pMf === 1 && pRoles === 1 && pTmp === 0 &&
+        sEnc === 1 && sMf === 1 && sRoles === 1 && sTmp === 0,
+      'code=' + cliResult.code +
+        ' primary{enc=' + pEnc + ',mf=' + pMf + ',roles=' + pRoles + ',tmp=' + pTmp + '}' +
+        ' secondary{enc=' + sEnc + ',mf=' + sMf + ',roles=' + sRoles + ',tmp=' + sTmp + '}'
+    );
+  }
+
+
+  // ------- V2-H.4.7B.3.2: copyToSecondary registers staging tmp -------
+  {
+    // Test 61: both the success path and the checksum-mismatch path
+    // register the staging tmp with the caller-supplied registry, and the
+    // registry-driven cleanup removes any orphan without touching the
+    // successful final artifact.
+    const details: string[] = [];
+    let allOk = true;
+
+    // --- success case ---
+    {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'v2h47b32-'));
+      const source = path.join(dir, 'source.bin');
+      const secondaryDir = path.join(dir, 'secondary');
+      fs.mkdirSync(secondaryDir);
+      fs.writeFileSync(source, Buffer.from('hello world'));
+      const sha = sha256Buffer(fs.readFileSync(source));
+      const registry: string[] = [];
+      let threw = false;
+      try {
+        await copyToSecondary(source, secondaryDir, sha, registry);
+      } catch { threw = true; }
+      const registered = registry.length;
+      const registeredIsTmp = registered === 1 && registry[0].includes('.tmp.');
+      const finalPath = path.join(secondaryDir, 'source.bin');
+      const finalExists = fs.existsSync(finalPath);
+      // Simulate the caller's post-success catch-cleanup loop.
+      for (const rp of registry) safeUnlink(rp);
+      const leftoverTmp = fs.readdirSync(secondaryDir).filter((f) => f.includes('.tmp.')).length;
+      const finalStillThere = fs.existsSync(finalPath);
+      fs.rmSync(dir, { recursive: true, force: true });
+      const ok = threw === false && registeredIsTmp && finalExists &&
+        leftoverTmp === 0 && finalStillThere === true;
+      if (!ok) allOk = false;
+      details.push('success:threw=' + threw + ',reg=' + registered + ',final=' + finalExists +
+        ',leftoverTmp=' + leftoverTmp + ',finalStill=' + finalStillThere);
+    }
+
+    // --- failure case (checksum mismatch) ---
+    {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'v2h47b32-'));
+      const source = path.join(dir, 'source.bin');
+      const secondaryDir = path.join(dir, 'secondary');
+      fs.mkdirSync(secondaryDir);
+      fs.writeFileSync(source, Buffer.from('hello world'));
+      const registry: string[] = [];
+      let threw = false;
+      let msg = '';
+      try {
+        await copyToSecondary(source, secondaryDir, 'f'.repeat(64), registry);
+      } catch (err) { threw = true; msg = err instanceof Error ? err.message : String(err); }
+      const registered = registry.length;
+      const registeredIsTmp = registered === 1 && registry[0].includes('.tmp.');
+      const finalPath = path.join(secondaryDir, 'source.bin');
+      const finalExists = fs.existsSync(finalPath);
+      // Simulate the caller's catch-block cleanup loop.
+      for (const rp of registry) safeUnlink(rp);
+      const leftoverTmp = fs.readdirSync(secondaryDir).filter((f) => f.includes('.tmp.')).length;
+      fs.rmSync(dir, { recursive: true, force: true });
+      const ok = threw === true && /checksum mismatch/.test(msg) &&
+        registeredIsTmp && finalExists === false && leftoverTmp === 0;
+      if (!ok) allOk = false;
+      details.push('failure:threw=' + threw + ',reg=' + registered + ',final=' + finalExists +
+        ',leftoverTmp=' + leftoverTmp + ',msg=' + msg.slice(0, 60));
+    }
+
+    record(
+      '61. copyToSecondary: registers staging tmp with caller registry',
+      allOk,
+      details.join(' | ')
+    );
+  }
+
+
+  // ------- V2-H.4.7B.3.3: deterministic rename-failure test -------
+  {
+    const details: string[] = [];
+    let allOk = true;
+
+    // --- sub-case A: injected rename failure ---
+    {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'v2h47b33-'));
+      const source = path.join(dir, 'source.bin');
+      const secondaryDir = path.join(dir, 'secondary');
+      const unrelated = path.join(dir, 'unrelated.txt');
+      fs.mkdirSync(secondaryDir);
+      fs.writeFileSync(source, Buffer.from('hello rename failure'));
+      fs.writeFileSync(unrelated, Buffer.from('do not touch'));
+      const sha = sha256Buffer(fs.readFileSync(source));
+
+      const registry: string[] = [];
+      const renameErr = new Error('INJECTED_RENAME_FAILURE_FOR_TEST');
+      let overrideCalls = 0;
+      let renameFrom = '';
+      let renameTo = '';
+      let tmpExistsAtOverride: boolean = false;
+      const override = (from: string, to: string): void => {
+        overrideCalls++;
+        renameFrom = from;
+        renameTo = to;
+        tmpExistsAtOverride = fs.existsSync(from);
+        throw renameErr;
+      };
+
+      let threw = false;
+      let caught: unknown = null;
+      try {
+        await copyToSecondary(source, secondaryDir, sha, registry, override);
+      } catch (err) {
+        threw = true;
+        caught = err;
+      }
+
+      const sameErr = caught === renameErr;
+      const registeredCount = registry.length;
+      const registeredIsTmp =
+        registeredCount === 1 && registry[0] === renameFrom && registry[0].includes('.tmp.');
+      const finalExists = fs.existsSync(renameTo);
+      const tmpExistsBefore = fs.existsSync(renameFrom);
+      const unrelatedExists = fs.existsSync(unrelated);
+      const unrelatedContent = unrelatedExists ? fs.readFileSync(unrelated, 'utf8') : '';
+
+      // Simulate the caller's catch-block cleanup loop over the registry.
+      for (const rp of registry) safeUnlink(rp);
+      const tmpExistsAfter = fs.existsSync(renameFrom);
+      const leftoverTmp = fs
+        .readdirSync(secondaryDir)
+        .filter((f) => f.includes('.tmp.')).length;
+
+      fs.rmSync(dir, { recursive: true, force: true });
+
+      const okA =
+        threw && sameErr && overrideCalls === 1 && Boolean(tmpExistsAtOverride) &&
+        registeredIsTmp && finalExists === false &&
+        tmpExistsBefore === true && tmpExistsAfter === false &&
+        unrelatedExists === true && unrelatedContent === 'do not touch' &&
+        leftoverTmp === 0;
+      if (!okA) allOk = false;
+      details.push(
+        'injected{threw=' + threw +
+        ',sameErr=' + sameErr +
+        ',overrideCalls=' + overrideCalls +
+        ',tmpAtOverride=' + tmpExistsAtOverride +
+        ',regCount=' + registeredCount +
+        ',regIsTmp=' + registeredIsTmp +
+        ',final=' + finalExists +
+        ',tmpBefore=' + tmpExistsBefore +
+        ',tmpAfter=' + tmpExistsAfter +
+        ',leftover=' + leftoverTmp +
+        ',unrelatedKept=' + (unrelatedExists && unrelatedContent === 'do not touch') + '}'
+      );
+    }
+
+    // --- sub-case B: production default (no override) still succeeds ---
+    {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'v2h47b33-'));
+      const source = path.join(dir, 'source.bin');
+      const secondaryDir = path.join(dir, 'secondary');
+      fs.mkdirSync(secondaryDir);
+      fs.writeFileSync(source, Buffer.from('default rename path'));
+      const sha = sha256Buffer(fs.readFileSync(source));
+      const registry: string[] = [];
+      let threw = false;
+      try {
+        await copyToSecondary(source, secondaryDir, sha, registry);
+      } catch { threw = true; }
+      const finalPath = path.join(secondaryDir, 'source.bin');
+      const finalExists = fs.existsSync(finalPath);
+      const tmpBeforeCleanup = fs
+        .readdirSync(secondaryDir)
+        .filter((f) => f.includes('.tmp.')).length;
+      for (const rp of registry) safeUnlink(rp);
+      const finalAfterCleanup = fs.existsSync(finalPath);
+      fs.rmSync(dir, { recursive: true, force: true });
+      const okB = !threw && finalExists && tmpBeforeCleanup === 0 && finalAfterCleanup;
+      if (!okB) allOk = false;
+      details.push(
+        'default{threw=' + threw +
+        ',final=' + finalExists +
+        ',tmpBefore=' + tmpBeforeCleanup +
+        ',finalAfterCleanup=' + finalAfterCleanup + '}'
+      );
+    }
+
+    record(
+      '62. copyToSecondary: rename failure propagates and staging tmp is cleaned',
+      allOk,
+      details.join(' | ')
+    );
+  }
+
   let pass = 0;
   let allPass = true;
   console.log('');

@@ -126,6 +126,13 @@ export function loadBackupConfig(): ParsedEnvForBackup {
     optionalEnv("BACKUP_PG_DUMPALL_TIMEOUT_MS"),
     30 * 60 * 1000
   );
+  // V2-H.4.7B.3 — overall end-to-end backup attempt deadline. Provisional
+  // 90 min default; not an RPO/RTO guarantee. Override via BACKUP_ATTEMPT_TIMEOUT_MS.
+  const attemptTimeoutMs = parseTimeoutMs(
+    "BACKUP_ATTEMPT_TIMEOUT_MS",
+    optionalEnv("BACKUP_ATTEMPT_TIMEOUT_MS"),
+    90 * 60 * 1000
+  );
   const migrationsDir = path.join(
     repoRoot(),
     'packages',
@@ -157,5 +164,6 @@ export function loadBackupConfig(): ParsedEnvForBackup {
     pgDumpPath,
     pgDumpTimeoutMs,
     pgDumpallTimeoutMs,
+    attemptTimeoutMs,
   };
 }

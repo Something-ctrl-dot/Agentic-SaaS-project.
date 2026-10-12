@@ -29,6 +29,7 @@
  */
 
 import * as fs from 'node:fs';
+import { performance } from 'node:perf_hooks';
 import * as path from 'node:path';
 import { execSync } from 'node:child_process';
 
@@ -48,6 +49,14 @@ import { copyToSecondary } from '../backup/destination';
 import { verifyArtifact } from '../backup/verify';
 import { log } from '../backup/log';
 import type { BackupManifest } from '../backup/types';
+
+class BackupAttemptTimeoutError extends Error {
+  readonly code = 'ATTEMPT_TIMEOUT' as const;
+  constructor(message: string) {
+    super(message);
+    this.name = 'BackupAttemptTimeoutError';
+  }
+}
 
 function gitShortCommit(): string {
   try {
@@ -103,18 +112,54 @@ async function main(): Promise<void> {
   let rolesInfo: BackupManifest['artifacts']['roles_sql'] = null;
   let publishedPrimary = false;
 
-  try {
-    await runPgDump({
-      mode: cfg.pgDumpMode,
-      pgDumpPath: cfg.pgDumpPath,
-      pgDumpContainer: cfg.pgDumpContainer,
-      pgDumpContainerConn: cfg.pgDumpContainerConn,
-      dbConnection: cfg.dbConnection,
-      schemas: cfg.schemas,
-      outFile: plainTmp,
-      timeoutMs: cfg.pgDumpTimeoutMs,
-    });
+  // V2-H.4.7B.3.1 - track secondary artifacts (staging + published)
+  // so a failed attempt cannot leave inconsistent state on the secondary.
+  const secondaryArtifacts: string[] = [];
 
+  // V2-H.4.7B.3 — monotonic end-to-end attempt deadline.
+  const attemptDeadlineMs = cfg.attemptTimeoutMs;
+  const attemptStartMs = performance.now();
+  const remainingAttemptMs = (): number =>
+    attemptDeadlineMs - (performance.now() - attemptStartMs);
+  const assertAttemptAlive = (stageName: string): void => {
+    if (remainingAttemptMs() <= 0) {
+      throw new BackupAttemptTimeoutError(
+        'Backup attempt deadline exceeded (' +
+          attemptDeadlineMs +
+          'ms) before ' +
+          stageName
+      );
+    }
+  };
+
+  try {
+    assertAttemptAlive('primary pg_dump');
+    try {
+      await runPgDump({
+        mode: cfg.pgDumpMode,
+        pgDumpPath: cfg.pgDumpPath,
+        pgDumpContainer: cfg.pgDumpContainer,
+        pgDumpContainerConn: cfg.pgDumpContainerConn,
+        dbConnection: cfg.dbConnection,
+        schemas: cfg.schemas,
+        outFile: plainTmp,
+        timeoutMs: Math.min(
+          cfg.pgDumpTimeoutMs,
+          Math.max(1, Math.floor(remainingAttemptMs()))
+        ),
+      });
+    } catch (err) {
+      if (remainingAttemptMs() <= 0) {
+        throw new BackupAttemptTimeoutError(
+          'Backup attempt deadline exceeded (' +
+            attemptDeadlineMs +
+            'ms) during primary pg_dump'
+        );
+      }
+      throw err;
+    }
+
+    assertAttemptAlive('encryption');
     const plainBuf = fs.readFileSync(plainTmp);
     plainBytes = plainBuf.length;
     plainSha = sha256Buffer(plainBuf);
@@ -125,15 +170,30 @@ async function main(): Promise<void> {
     encSha = sha256Buffer(blob);
 
     if (cfg.includeRoles) {
-      await runRolesDump({
-        mode: cfg.pgDumpMode,
-        pgDumpPath: cfg.pgDumpPath,
-        pgDumpContainer: cfg.pgDumpContainer,
-        pgDumpContainerConn: cfg.pgDumpContainerConn,
-        dbConnection: cfg.dbConnection,
-        outFile: rolesTmp,
-        timeoutMs: cfg.pgDumpallTimeoutMs,
-      });
+      assertAttemptAlive('roles dump');
+      try {
+        await runRolesDump({
+          mode: cfg.pgDumpMode,
+          pgDumpPath: cfg.pgDumpPath,
+          pgDumpContainer: cfg.pgDumpContainer,
+          pgDumpContainerConn: cfg.pgDumpContainerConn,
+          dbConnection: cfg.dbConnection,
+          outFile: rolesTmp,
+          timeoutMs: Math.min(
+            cfg.pgDumpallTimeoutMs,
+            Math.max(1, Math.floor(remainingAttemptMs()))
+          ),
+        });
+      } catch (err) {
+        if (remainingAttemptMs() <= 0) {
+          throw new BackupAttemptTimeoutError(
+            'Backup attempt deadline exceeded (' +
+              attemptDeadlineMs +
+              'ms) during roles dump'
+          );
+        }
+        throw err;
+      }
       const rolesBuf = fs.readFileSync(rolesTmp);
       rolesInfo = {
         filename: path.basename(paths.roles),
@@ -142,6 +202,7 @@ async function main(): Promise<void> {
       };
     }
 
+    assertAttemptAlive('primary artifact publication');
     atomicRename(encTmp, paths.encrypted);
     publishedPrimary = true;
     if (rolesInfo) atomicRename(rolesTmp, paths.roles);
@@ -181,12 +242,14 @@ async function main(): Promise<void> {
         roles_sql: rolesInfo,
       },
     };
+    assertAttemptAlive('manifest write');
     writeManifest(manifestTmp, manifest);
-    atomicRename(manifestTmp, paths.manifest);
 
+    assertAttemptAlive('post-write verification');
+    // V2-H.4.7B.3.1 - verify against the staged manifest, not a published one.
     const vr = await verifyArtifact(
       paths.encrypted,
-      paths.manifest,
+      manifestTmp,
       cfg.encryptionKey,
       false
     );
@@ -194,12 +257,17 @@ async function main(): Promise<void> {
       throw new Error('post-write verify failed: ' + vr.reason);
     }
 
+    assertAttemptAlive('secondary copy');
     if (cfg.secondaryDir) {
       const copied = await copyToSecondary(
         paths.encrypted,
         cfg.secondaryDir,
-        encSha
+        encSha,
+        secondaryArtifacts
       );
+      // V2-H.4.7B.3.1 - track published secondary artifact for cleanup.
+      secondaryArtifacts.push(copied.path);
+
       const mfTarget = path.join(
         cfg.secondaryDir,
         path.basename(paths.manifest)
@@ -207,19 +275,40 @@ async function main(): Promise<void> {
       if (fs.existsSync(mfTarget)) {
         throw new Error('secondary manifest target exists: ' + mfTarget);
       }
-      fs.copyFileSync(paths.manifest, mfTarget);
+      // V2-H.4.7B.3.1 - stage then publish atomically. The final rename is
+      // gated by a monotonic-deadline check so an expired attempt cannot
+      // leak a secondary manifest.
+      const mfStagingTmp = mfTarget + '.tmp.' + process.pid + '.' + Date.now();
+      secondaryArtifacts.push(mfStagingTmp);
+      fs.copyFileSync(manifestTmp, mfStagingTmp);
+      assertAttemptAlive('secondary manifest publication');
+      fs.renameSync(mfStagingTmp, mfTarget);
+      secondaryArtifacts.push(mfTarget);
+
       if (rolesInfo) {
         const rolesTarget = path.join(cfg.secondaryDir, rolesInfo.filename);
         if (fs.existsSync(rolesTarget)) {
           throw new Error('secondary roles target exists: ' + rolesTarget);
         }
-        fs.copyFileSync(paths.roles, rolesTarget);
+        const rolesStagingTmp = rolesTarget + '.tmp.' + process.pid + '.' + Date.now();
+        secondaryArtifacts.push(rolesStagingTmp);
+        fs.copyFileSync(paths.roles, rolesStagingTmp);
+        assertAttemptAlive('secondary roles publication');
+        fs.renameSync(rolesStagingTmp, rolesTarget);
+        secondaryArtifacts.push(rolesTarget);
       }
       log('info', 'secondary.ok', {
         filename: path.basename(copied.path),
         bytes: copied.bytes,
       });
     }
+
+    // V2-H.4.7B.3.1 - success manifest published LAST, after all required
+    // verification and secondary-copy work has completed and the deadline
+    // is still live. This is what makes exit-0 the only state that implies
+    // a complete backup.
+    assertAttemptAlive('manifest publication');
+    atomicRename(manifestTmp, paths.manifest);
   } catch (err) {
     // V2-H.4.3 — atomicity: if anything failed after the primary was
     // published, remove the published primary artifacts so that "command
@@ -233,6 +322,9 @@ async function main(): Promise<void> {
         reason: err instanceof Error ? err.message : String(err),
       });
     }
+    // V2-H.4.7B.3.1 - also remove any secondary artifacts (staging or
+    // published) so a failed attempt cannot leave inconsistent state.
+    for (const secondaryPath of secondaryArtifacts) safeUnlink(secondaryPath);
     throw err;
   } finally {
     safeUnlink(plainTmp);
