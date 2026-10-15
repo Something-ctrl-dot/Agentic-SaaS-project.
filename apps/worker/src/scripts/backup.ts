@@ -324,7 +324,20 @@ async function main(): Promise<void> {
     }
     // V2-H.4.7B.3.1 - also remove any secondary artifacts (staging or
     // published) so a failed attempt cannot leave inconsistent state.
-    for (const secondaryPath of secondaryArtifacts) safeUnlink(secondaryPath);
+    for (const secondaryPath of secondaryArtifacts) {
+      const existedBefore = fs.existsSync(secondaryPath);
+      safeUnlink(secondaryPath);
+      if (existedBefore && fs.existsSync(secondaryPath)) {
+        try {
+          log('warn', 'backup.secondary_cleanup_failed', {
+            backup_id: id,
+            artifact: path.basename(secondaryPath),
+          });
+        } catch {
+          // log() must not mask the original backup error
+        }
+      }
+    }
     throw err;
   } finally {
     safeUnlink(plainTmp);

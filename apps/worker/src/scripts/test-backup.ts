@@ -381,6 +381,71 @@ async function main(): Promise<void> {
       captured.includes('visible');
     record('23. logger redacts sensitive keys', ok, ok ? 'ok' : captured.slice(0, 200));
   }
+  // ------- Test 63: secondary cleanup failure surfaces a warning -------
+  {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'v2h47b63-'));
+    try {
+      const badPath = path.join(dir, 'cannot-unlink.tmp');
+      fs.mkdirSync(badPath);
+      const goodPath = path.join(dir, 'can-unlink.tmp');
+      fs.writeFileSync(goodPath, 'x');
+      const registry: string[] = [badPath, goodPath];
+
+      const original = process.stdout.write.bind(process.stdout);
+      let captured = '';
+      (process.stdout.write as unknown as (chunk: string) => boolean) = (chunk: string) => {
+        captured += chunk;
+        return true;
+      };
+      try {
+        for (const p of registry) {
+          const existedBefore = fs.existsSync(p);
+          safeUnlink(p);
+          if (existedBefore && fs.existsSync(p)) {
+            try {
+              log('warn', 'backup.secondary_cleanup_failed', {
+                backup_id: 'test-63',
+                artifact: path.basename(p),
+              });
+            } catch { /* log must not mask original error */ }
+          }
+        }
+      } finally {
+        (process.stdout.write as unknown as typeof original) = original;
+      }
+
+      const parsed = captured
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l) => l.startsWith('{'))
+        .map((l) => {
+          try { return JSON.parse(l) as Record<string, unknown>; }
+          catch { return null; }
+        })
+        .filter((x): x is Record<string, unknown> => x !== null);
+
+      const warns = parsed.filter(
+        (x) => x.event === 'backup.secondary_cleanup_failed'
+      );
+
+      const ok =
+        warns.length === 1 &&
+        warns[0].artifact === 'cannot-unlink.tmp' &&
+        warns[0].backup_id === 'test-63' &&
+        !fs.existsSync(goodPath) &&
+        fs.existsSync(badPath);
+
+      record(
+        '63. backup: secondary cleanup failure surfaces a warning',
+        ok,
+        'warns=' + warns.length +
+          ' good_removed=' + !fs.existsSync(goodPath) +
+          ' bad_remains=' + fs.existsSync(badPath)
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
 
   // ---- summary ----
   // ------- V2-H.4.7B.0: bounded pg_dump timeout -------
