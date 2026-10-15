@@ -232,6 +232,18 @@ if ! run_stage "Outreach approval tests" "$REPO_ROOT/apps/worker" npx ts-node --
   echo "[offline] FAILED at stage: Outreach approval tests"
   exit 1
 fi
+# ---- Stage 24: Backup foundation tests -------------------------------------
+if ! run_stage "Backup foundation tests" "$REPO_ROOT/apps/worker" npx ts-node --transpile-only src/scripts/test-backup.ts; then
+  echo "[offline] FAILED at stage: Backup foundation tests"
+  exit 1
+fi
+
+# ---- Stage 25: Restore foundation tests ------------------------------------
+if ! run_stage "Restore foundation tests" "$REPO_ROOT/apps/worker" npx ts-node --transpile-only src/scripts/test-restore.ts; then
+  echo "[offline] FAILED at stage: Restore foundation tests"
+  exit 1
+fi
+
 
 echo
 echo "=========================================================="
