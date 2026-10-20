@@ -668,28 +668,43 @@ async function main(): Promise<void> {
         /pg_restore timed out/.test(msg) && dt < 5000, 'msg=' + msg.slice(0, 60) + ' dt=' + dt);
     }
 
-    // Test 36 - SIGKILL escalation
+    // Test 36 - SIGKILL escalation (deterministic)
+    //
+    // Shell installs SIG_IGN on SIGTERM synchronously and stays alive as
+    // the direct child of spawn (no exec). timeoutMs=1000 ensures the trap
+    // is installed before SIGTERM arrives (shell startup on macOS can take
+    // 100-250ms; 1000ms is ample margin). SIGTERM at 1000ms is ignored;
+    // SIGKILL at 1000 + 5000 = 6000ms terminates the shell.
+    // dt in (5000, 9000) proves SIGKILL fired specifically: a SIGTERM-
+    // terminated child would produce dt near timeoutMs (1000ms), not 6000ms.
     {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'v2h441-'));
       const script = writeScript(dir, 'fake-restore.sh',
-        "exec node -e 'process.on(\"SIGTERM\",()=>{});setInterval(()=>{},1000)'");
+        "trap '' TERM\nwhile :; do sleep 1; done");
       const plain = path.join(dir, 'plain.dump');
       fs.writeFileSync(plain, 'x');
       let msg = '';
       const t0 = Date.now();
       try {
         await runPgRestore(
-          makeNativeCfg({ pgRestoreMode: 'native', pgRestorePath: script, pgRestoreTimeoutMs: 200 }),
+          makeNativeCfg({ pgRestoreMode: 'native', pgRestorePath: script, pgRestoreTimeoutMs: 1000 }),
           plain,
           'postgres://u:p@localhost:5432/test_db'
         );
       } catch (err) { msg = err instanceof Error ? err.message : String(err); }
       const dt = Date.now() - t0;
       fs.rmSync(dir, { recursive: true, force: true });
-      record('36. runPgRestore: SIGTERM-ignoring child escalated and terminated',
-        /pg_restore timed out/.test(msg) && dt < 10000, 'msg=' + msg.slice(0, 60) + ' dt=' + dt);
+      const ok =
+        /pg_restore timed out/.test(msg)
+        && /signal=SIGKILL/.test(msg)
+        && dt > 5000
+        && dt < 9000;
+      record(
+        '36. runPgRestore: SIGTERM-ignoring child escalated to SIGKILL',
+        ok,
+        msg.slice(0, 80) + ' dt=' + dt
+      );
     }
-
     // Test 37 - invalid RESTORE_PG_RESTORE_TIMEOUT_MS rejected
     {
       const saved = process.env.RESTORE_PG_RESTORE_TIMEOUT_MS;
