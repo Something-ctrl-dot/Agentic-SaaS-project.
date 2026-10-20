@@ -16,6 +16,8 @@ import { writeManifest, readManifest } from '../backup/manifest';
 import { sha256Buffer } from '../backup/checksum';
 import { verifyArtifact } from '../backup/verify';
 import type { BackupManifest } from '../backup/types';
+import { pgRestoreInvocation } from '../backup/restore-engine';
+import type { RestoreConfig } from '../backup/restore-types';
 
 interface Result {
   name: string;
@@ -361,6 +363,153 @@ async function main(): Promise<void> {
     try { loadRestoreConfig(); } catch { threw = true; }
     record('24. relative RESTORE_ARTIFACT_DIR refused', threw, threw ? 'threw' : 'no throw');
   });
+
+  // ------- pgRestoreInvocation: pure command-construction tests -------
+  {
+    const makeCfg = (overrides: Partial<RestoreConfig>): RestoreConfig => ({
+      targetEnv: 'disposable',
+      targetUrl: 'postgres://u:p@localhost:5432/test_db',
+      artifactDir: '/tmp/v2h44-artifacts-test',
+      artifactId: null,
+      encryptionKey: Buffer.alloc(32),
+      pgRestoreMode: 'native',
+      pgRestorePath: 'pg_restore',
+      pgRestoreContainer: null,
+      pgRestoreContainerConn: null,
+      allowNonempty: false,
+      extraProtectedHosts: [],
+      repoRoot: '/tmp/repo',
+      ...overrides,
+    });
+
+    // Test 25 - native executable selection
+    {
+      const inv = pgRestoreInvocation(
+        makeCfg({ pgRestoreMode: 'native', pgRestorePath: '/usr/local/bin/pg_restore' }),
+        '/tmp/plain.dump',
+        'postgres://u:p@localhost:5432/test_db'
+      );
+      const expectedPath: string = '/usr/local/bin/pg_restore';
+      const cmd: string = inv.cmd;
+      const ok = cmd === expectedPath
+        && cmd !== 'docker'
+        && inv.useStdin === false;
+      record(
+        '25. pgRestoreInvocation native: uses configured pg_restore executable',
+        ok,
+        'cmd=' + inv.cmd + ' useStdin=' + inv.useStdin
+      );
+    }
+
+    // Test 26 - native argument structure
+    {
+      const targetUrl = 'postgres://u:p@db.internal:5432/test_restore_x';
+      const plainPath = '/tmp/plain.dump';
+      const inv = pgRestoreInvocation(
+        makeCfg({ pgRestoreMode: 'native', pgRestorePath: 'pg_restore' }),
+        plainPath,
+        targetUrl
+      );
+      const commonOk = inv.args.length === 6
+        && inv.args[0] === '--no-owner'
+        && inv.args[1] === '--no-privileges'
+        && inv.args[2] === '--clean'
+        && inv.args[3] === '--if-exists';
+      const dbnameOk = inv.args[4] === '--dbname=' + targetUrl;
+      const pathOk = inv.args[5] === plainPath;
+      const useStdinOk = inv.useStdin === false;
+      const ok = commonOk && dbnameOk && pathOk && useStdinOk;
+      record(
+        '26. pgRestoreInvocation native: common flags + --dbname + plaintext path',
+        ok,
+        'common=' + commonOk + ' dbname=' + dbnameOk + ' path=' + pathOk + ' useStdin=' + inv.useStdin
+      );
+    }
+
+    // Test 27 - container invocation structure
+    {
+      const inv = pgRestoreInvocation(
+        makeCfg({
+          pgRestoreMode: 'container',
+          pgRestorePath: '/usr/bin/pg_restore',
+          pgRestoreContainer: 'pg-container',
+          pgRestoreContainerConn: 'postgres://u:p@container-db:5432/db',
+        }),
+        '/tmp/plain.dump',
+        'postgres://ignored-target:5432/db'
+      );
+      const ok =
+        inv.cmd === 'docker' &&
+        inv.args[0] === 'exec' &&
+        inv.args[1] === '-i' &&
+        inv.args[2] === 'pg-container' &&
+        inv.args[3] === '/usr/bin/pg_restore' &&
+        inv.useStdin === true &&
+        inv.args.includes('--dbname=postgres://u:p@container-db:5432/db') &&
+        !inv.args.includes('/tmp/plain.dump');
+      record(
+        '27. pgRestoreInvocation container: docker exec -i, no positional file',
+        ok,
+        'cmd=' + inv.cmd + ' useStdin=' + inv.useStdin + ' argsN=' + inv.args.length
+      );
+    }
+
+    // Test 28 - path with spaces preserved as single array element
+    {
+      const pathWithSpace = '/tmp/my dir/plain.dump';
+      const inv = pgRestoreInvocation(
+        makeCfg({ pgRestoreMode: 'native', pgRestorePath: 'pg_restore' }),
+        pathWithSpace,
+        'postgres://u:p@localhost:5432/test_db'
+      );
+      const pathElementOk = inv.args.includes(pathWithSpace);
+      const noShellJoin = inv.args.every((a) => !a.includes('--no-owner --no-privileges'));
+      const ok = pathElementOk && noShellJoin;
+      record(
+        '28. pgRestoreInvocation: path with spaces preserved as single array element',
+        ok,
+        'hasPath=' + pathElementOk + ' noShellJoin=' + noShellJoin
+      );
+    }
+
+    // Test 29 - mode-specific configuration isolation
+    {
+      const nativeInv = pgRestoreInvocation(
+        makeCfg({
+          pgRestoreMode: 'native',
+          pgRestorePath: 'pg_restore',
+          pgRestoreContainer: 'should-not-be-used',
+          pgRestoreContainerConn: 'should-not-be-used',
+        }),
+        '/tmp/p.dump',
+        'postgres://u:p@host:5432/db'
+      );
+      const nativeUsesTargetUrl = nativeInv.args.includes('--dbname=postgres://u:p@host:5432/db');
+      const nativeIgnoresContainer = !nativeInv.args.some((a) => a.includes('should-not-be-used'));
+
+      const containerInv = pgRestoreInvocation(
+        makeCfg({
+          pgRestoreMode: 'container',
+          pgRestorePath: 'pg_restore',
+          pgRestoreContainer: 'c1',
+          pgRestoreContainerConn: 'postgres://u:p@inside:5432/db',
+        }),
+        '/tmp/p.dump',
+        'postgres://u:p@outside:5432/db'
+      );
+      const containerUsesContainerConn = containerInv.args.includes('--dbname=postgres://u:p@inside:5432/db');
+      const containerIgnoresTargetUrl = !containerInv.args.some((a) => a.includes('outside'));
+
+      const ok = nativeUsesTargetUrl && nativeIgnoresContainer
+        && containerUsesContainerConn && containerIgnoresTargetUrl;
+      record(
+        '29. pgRestoreInvocation: native uses targetUrl, container uses containerConn',
+        ok,
+        'nTarget=' + nativeUsesTargetUrl + ' nIgnoreContainer=' + nativeIgnoresContainer
+          + ' cConn=' + containerUsesContainerConn + ' cIgnoreTarget=' + containerIgnoresTargetUrl
+      );
+    }
+  }
 
   // ------- summary -------
   let pass = 0;

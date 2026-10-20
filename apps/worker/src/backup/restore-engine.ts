@@ -103,7 +103,8 @@ async function ensureVectorExtension(targetUrl: string): Promise<void> {
   }
 }
 
-function pgRestoreInvocation(
+// Exported for offline unit tests; internal to the restore engine.
+export function pgRestoreInvocation(
   cfg: RestoreConfig,
   plainPath: string,
   targetUrl: string
