@@ -18,6 +18,7 @@
  */
 
 import { spawn } from 'node:child_process';
+import * as fs from 'node:fs';
 import type { Writable } from 'node:stream';
 
 export interface SpawnWithTimeoutOptions {
@@ -35,6 +36,8 @@ export interface SpawnWithTimeoutOptions {
   onStderr?: (chunk: Buffer) => void;
   /** Called when the soft or hard deadline fires. */
   onTimeout?: (kind: 'soft' | 'hard') => void;
+  /** If provided, the file at this path is streamed into the child's stdin. */
+  stdinFromFile?: string;
   /**
    * V2-H.4.7B.0.2 — test-only: replace the default `spawn`. Never set
    * in production; leaving it undefined preserves the original behavior
@@ -77,8 +80,13 @@ export function spawnWithTimeout(
     let child;
     try {
       const spawnFn = (opts.testOnlySpawnOverride ?? spawn) as unknown as typeof spawn;
+      const stdioMode: Array<'ignore' | 'pipe'> = [
+        opts.stdinFromFile ? 'pipe' : 'ignore',
+        'pipe',
+        'pipe',
+      ];
       child = spawnFn(opts.cmd, opts.args as string[], {
-        stdio: ['ignore', 'pipe', 'pipe'],
+        stdio: stdioMode,
       });
     } catch (err) {
       reject(err instanceof Error ? err : new Error(String(err)));
@@ -102,9 +110,18 @@ export function spawnWithTimeout(
       if (settled) return;
       settled = true;
       clearTimers();
+      if (stdinStream) {
+        try { stdinStream.destroy(); } catch { /* best-effort */ }
+      }
       fn();
     };
 
+    let stdinStream: fs.ReadStream | null = null;
+    if (opts.stdinFromFile && child.stdin) {
+      stdinStream = fs.createReadStream(opts.stdinFromFile);
+      stdinStream.on('error', (err: Error) => settle(() => reject(err)));
+      stdinStream.pipe(child.stdin);
+    }
     if (opts.stdoutTo && child.stdout) {
       child.stdout.pipe(opts.stdoutTo);
     }

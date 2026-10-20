@@ -15,6 +15,8 @@ export interface RestoreConfig {
   pgRestorePath: string;
   pgRestoreContainer: string | null;
   pgRestoreContainerConn: string | null;
+  /** V2-H.4.4.1 — soft timeout for the pg_restore subprocess. */
+  pgRestoreTimeoutMs: number;
   allowNonempty: boolean;
   /** Extra protected host substrings loaded from env. */
   extraProtectedHosts: string[];

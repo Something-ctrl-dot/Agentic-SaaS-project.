@@ -19,6 +19,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawn } from 'node:child_process';
+import { spawnWithTimeout } from './spawn-with-timeout';
 import { Pool } from 'pg';
 
 import { log } from './log';
@@ -141,51 +142,67 @@ export function pgRestoreInvocation(
   };
 }
 
-async function runPgRestore(
+// Exported for offline unit tests; internal to the restore engine.
+export async function runPgRestore(
   cfg: RestoreConfig,
   plainPath: string,
   targetUrl: string
 ): Promise<void> {
   const { cmd, args, useStdin } = pgRestoreInvocation(cfg, plainPath, targetUrl);
 
-  log('info', 'restore.pg_restore.start', { mode: cfg.pgRestoreMode });
-
-  await new Promise<void>((resolve, reject) => {
-    const child = spawn(cmd, args, {
-      stdio: [useStdin ? 'pipe' : 'ignore', 'ignore', 'pipe'],
-    });
-
-    let stderr = '';
-    if (child.stderr) {
-      child.stderr.on('data', (chunk: Buffer) => {
-        stderr = (stderr + chunk.toString('utf8')).slice(-MAX_STDERR_BYTES);
-      });
-    }
-
-    child.on('error', (err: Error) =>
-      reject(new Error('pg_restore spawn failed: ' + err.message))
-    );
-
-    child.on('close', (code: number | null, signal: NodeJS.Signals | null) => {
-      if (code === 0) {
-        resolve();
-        return;
-      }
-      reject(
-        new Error(
-          'pg_restore exited ' +
-            (signal ? 'signal=' + signal : 'code=' + code) +
-            (stderr ? ' :: ' + stderr : '')
-        )
-      );
-    });
-
-    if (useStdin && child.stdin) {
-      const s = fs.createReadStream(plainPath);
-      s.on('error', (err) => reject(err));
-      s.pipe(child.stdin);
-    }
+  log('info', 'restore.pg_restore.start', {
+    mode: cfg.pgRestoreMode,
+    timeoutMs: cfg.pgRestoreTimeoutMs,
   });
+
+  let stderr = '';
+  let result;
+  try {
+    result = await spawnWithTimeout({
+      cmd,
+      args,
+      timeoutMs: cfg.pgRestoreTimeoutMs,
+      graceMs: 5000,
+      killConfirmMs: 2000,
+      stdinFromFile: useStdin ? plainPath : undefined,
+      onStderr: (chunk) => {
+        stderr = (stderr + chunk.toString('utf8')).slice(-MAX_STDERR_BYTES);
+      },
+      onTimeout: (kind) => {
+        log('warn', 'restore.pg_restore.timeout.' + kind, {
+          timeoutMs: cfg.pgRestoreTimeoutMs,
+        });
+      },
+    });
+  } catch (err) {
+    throw new Error(
+      'pg_restore spawn failed: ' +
+        (err instanceof Error ? err.message : String(err))
+    );
+  }
+
+  if (result.terminationUnconfirmed) {
+    throw new Error(
+      'pg_restore termination could not be confirmed after timeout (killConfirmMs exceeded)'
+    );
+  }
+
+  if (result.timedOut) {
+    throw new Error(
+      'pg_restore timed out after ' +
+        cfg.pgRestoreTimeoutMs +
+        'ms' +
+        (result.signal ? ' (signal=' + result.signal + ')' : '')
+    );
+  }
+
+  if (result.code !== 0) {
+    throw new Error(
+      'pg_restore exited ' +
+        (result.signal ? 'signal=' + result.signal : 'code=' + result.code) +
+        (stderr ? ' :: ' + stderr : '')
+    );
+  }
 
   log('info', 'restore.pg_restore.done', {});
 }

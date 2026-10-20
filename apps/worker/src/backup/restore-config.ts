@@ -24,6 +24,7 @@
 
 import * as path from 'node:path';
 import { parseEncryptionKey } from './crypto';
+import { parseTimeoutMs } from './config';
 import type { RestoreConfig } from './restore-types';
 
 export const RESTORE_TARGET_ENVS = ['disposable'] as const;
@@ -169,6 +170,13 @@ export function loadRestoreConfig(): RestoreConfig {
     );
   }
 
+  // V2-H.4.4.1 — soft timeout for pg_restore. Default 30 min.
+  const pgRestoreTimeoutMs = parseTimeoutMs(
+    'RESTORE_PG_RESTORE_TIMEOUT_MS',
+    optionalEnv('RESTORE_PG_RESTORE_TIMEOUT_MS'),
+    30 * 60 * 1000
+  );
+
   return {
     targetEnv: 'disposable',
     targetUrl,
@@ -179,6 +187,7 @@ export function loadRestoreConfig(): RestoreConfig {
     pgRestorePath: optionalEnv('RESTORE_PG_RESTORE_PATH') ?? 'pg_restore',
     pgRestoreContainer,
     pgRestoreContainerConn,
+    pgRestoreTimeoutMs,
     allowNonempty: (optionalEnv('RESTORE_ALLOW_NONEMPTY') ?? '0') === '1',
     extraProtectedHosts: extraProtected,
     repoRoot: repoRoot(),

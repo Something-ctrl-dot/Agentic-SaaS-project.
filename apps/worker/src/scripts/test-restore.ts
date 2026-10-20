@@ -16,7 +16,7 @@ import { writeManifest, readManifest } from '../backup/manifest';
 import { sha256Buffer } from '../backup/checksum';
 import { verifyArtifact } from '../backup/verify';
 import type { BackupManifest } from '../backup/types';
-import { pgRestoreInvocation } from '../backup/restore-engine';
+import { pgRestoreInvocation, runPgRestore } from '../backup/restore-engine';
 import type { RestoreConfig } from '../backup/restore-types';
 
 interface Result {
@@ -376,6 +376,7 @@ async function main(): Promise<void> {
       pgRestorePath: 'pg_restore',
       pgRestoreContainer: null,
       pgRestoreContainerConn: null,
+      pgRestoreTimeoutMs: 30 * 60 * 1000,
       allowNonempty: false,
       extraProtectedHosts: [],
       repoRoot: '/tmp/repo',
@@ -508,6 +509,244 @@ async function main(): Promise<void> {
         'nTarget=' + nativeUsesTargetUrl + ' nIgnoreContainer=' + nativeIgnoresContainer
           + ' cConn=' + containerUsesContainerConn + ' cIgnoreTarget=' + containerIgnoresTargetUrl
       );
+    }
+  }
+
+  // ------- runPgRestore: bounded subprocess behavior tests -------
+  {
+    const writeScript = (dir: string, name: string, body: string): string => {
+      const p = path.join(dir, name);
+      fs.writeFileSync(p, '#!/bin/sh\n' + body + '\n');
+      fs.chmodSync(p, 0o755);
+      return p;
+    };
+
+    const makeNativeCfg = (overrides: Partial<RestoreConfig>): RestoreConfig => ({
+      targetEnv: 'disposable',
+      targetUrl: 'postgres://u:p@localhost:5432/test_db',
+      artifactDir: '/tmp/v2h44-artifacts-test',
+      artifactId: null,
+      encryptionKey: Buffer.alloc(32),
+      pgRestoreMode: 'native',
+      pgRestorePath: 'pg_restore',
+      pgRestoreContainer: null,
+      pgRestoreContainerConn: null,
+      pgRestoreTimeoutMs: 30 * 60 * 1000,
+      allowNonempty: false,
+      extraProtectedHosts: [],
+      repoRoot: '/tmp/repo',
+      ...overrides,
+    });
+
+    // Test 30 - native success
+    {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'v2h441-'));
+      const script = writeScript(dir, 'fake-restore.sh', 'exit 0');
+      const plain = path.join(dir, 'plain.dump');
+      fs.writeFileSync(plain, 'fake dump');
+      let threw = false;
+      try {
+        await runPgRestore(
+          makeNativeCfg({ pgRestoreMode: 'native', pgRestorePath: script }),
+          plain,
+          'postgres://u:p@localhost:5432/test_db'
+        );
+      } catch { threw = true; }
+      fs.rmSync(dir, { recursive: true, force: true });
+      record('30. runPgRestore native: exit 0 resolves', threw === false, 'threw=' + threw);
+    }
+
+    // Test 31 - container success with stdin streaming
+    {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'v2h441-'));
+      const script = writeScript(dir, 'fake-restore.sh',
+        'cat > /tmp/v2h441-stdin-' + process.pid + '.txt; exit 0');
+      const stdinFile = '/tmp/v2h441-stdin-' + process.pid + '.txt';
+      if (fs.existsSync(stdinFile)) fs.unlinkSync(stdinFile);
+      const plain = path.join(dir, 'plain.dump');
+      const content = 'streamed-plaintext-' + Date.now();
+      fs.writeFileSync(plain, content);
+      const dockerShim = path.join(dir, 'docker');
+      fs.writeFileSync(dockerShim, '#!/bin/sh\nshift; shift; shift; exec "$@"\n');
+      fs.chmodSync(dockerShim, 0o755);
+      const origPath = process.env.PATH;
+      process.env.PATH = dir + ':' + (origPath ?? '');
+      let threw = false;
+      try {
+        await runPgRestore(
+          makeNativeCfg({
+            pgRestoreMode: 'container',
+            pgRestorePath: script,
+            pgRestoreContainer: 'c1',
+            pgRestoreContainerConn: 'postgres://u:p@inside:5432/db',
+          }),
+          plain,
+          'postgres://ignored:5432/db'
+        );
+      } catch { threw = true; }
+      process.env.PATH = origPath;
+      const stdinContent = fs.existsSync(stdinFile) ? fs.readFileSync(stdinFile, 'utf8') : '';
+      if (fs.existsSync(stdinFile)) fs.unlinkSync(stdinFile);
+      fs.rmSync(dir, { recursive: true, force: true });
+      const ok = threw === false && stdinContent === content;
+      record('31. runPgRestore container: stdin streamed to child', ok,
+        'threw=' + threw + ' match=' + (stdinContent === content));
+    }
+
+    // Test 32 - non-zero exit fails
+    {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'v2h441-'));
+      const script = writeScript(dir, 'fake-restore.sh', 'exit 3');
+      const plain = path.join(dir, 'plain.dump');
+      fs.writeFileSync(plain, 'x');
+      let msg = '';
+      try {
+        await runPgRestore(
+          makeNativeCfg({ pgRestoreMode: 'native', pgRestorePath: script }),
+          plain,
+          'postgres://u:p@localhost:5432/test_db'
+        );
+      } catch (err) { msg = err instanceof Error ? err.message : String(err); }
+      fs.rmSync(dir, { recursive: true, force: true });
+      record('32. runPgRestore: non-zero exit rejects with code',
+        /pg_restore exited code=3/.test(msg), 'msg=' + msg.slice(0, 80));
+    }
+
+    // Test 33 - missing binary spawn failure
+    {
+      const plain = '/tmp/v2h441-noexist.dump';
+      let msg = '';
+      try {
+        await runPgRestore(
+          makeNativeCfg({ pgRestoreMode: 'native', pgRestorePath: '/nonexistent/pg_restore-xyz' }),
+          plain,
+          'postgres://u:p@localhost:5432/test_db'
+        );
+      } catch (err) { msg = err instanceof Error ? err.message : String(err); }
+      record('33. runPgRestore: missing binary rejects with spawn failure',
+        /pg_restore spawn failed/.test(msg), 'msg=' + msg.slice(0, 80));
+    }
+
+    // Test 34 - stderr captured and propagated
+    {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'v2h441-'));
+      const script = writeScript(dir, 'fake-restore.sh',
+        'echo "diagnostic-msg-xyz" >&2; exit 1');
+      const plain = path.join(dir, 'plain.dump');
+      fs.writeFileSync(plain, 'x');
+      let msg = '';
+      try {
+        await runPgRestore(
+          makeNativeCfg({ pgRestoreMode: 'native', pgRestorePath: script }),
+          plain,
+          'postgres://u:p@localhost:5432/test_db'
+        );
+      } catch (err) { msg = err instanceof Error ? err.message : String(err); }
+      fs.rmSync(dir, { recursive: true, force: true });
+      record('34. runPgRestore: stderr propagated in failure message',
+        msg.includes('diagnostic-msg-xyz'), 'msg=' + msg.slice(0, 120));
+    }
+
+    // Test 35 - timeout
+    {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'v2h441-'));
+      const script = writeScript(dir, 'fake-restore.sh', 'exec sleep 30');
+      const plain = path.join(dir, 'plain.dump');
+      fs.writeFileSync(plain, 'x');
+      let msg = '';
+      const t0 = Date.now();
+      try {
+        await runPgRestore(
+          makeNativeCfg({ pgRestoreMode: 'native', pgRestorePath: script, pgRestoreTimeoutMs: 200 }),
+          plain,
+          'postgres://u:p@localhost:5432/test_db'
+        );
+      } catch (err) { msg = err instanceof Error ? err.message : String(err); }
+      const dt = Date.now() - t0;
+      fs.rmSync(dir, { recursive: true, force: true });
+      record('35. runPgRestore: timeout rejects and terminates',
+        /pg_restore timed out/.test(msg) && dt < 5000, 'msg=' + msg.slice(0, 60) + ' dt=' + dt);
+    }
+
+    // Test 36 - SIGKILL escalation
+    {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'v2h441-'));
+      const script = writeScript(dir, 'fake-restore.sh',
+        "exec node -e 'process.on(\"SIGTERM\",()=>{});setInterval(()=>{},1000)'");
+      const plain = path.join(dir, 'plain.dump');
+      fs.writeFileSync(plain, 'x');
+      let msg = '';
+      const t0 = Date.now();
+      try {
+        await runPgRestore(
+          makeNativeCfg({ pgRestoreMode: 'native', pgRestorePath: script, pgRestoreTimeoutMs: 200 }),
+          plain,
+          'postgres://u:p@localhost:5432/test_db'
+        );
+      } catch (err) { msg = err instanceof Error ? err.message : String(err); }
+      const dt = Date.now() - t0;
+      fs.rmSync(dir, { recursive: true, force: true });
+      record('36. runPgRestore: SIGTERM-ignoring child escalated and terminated',
+        /pg_restore timed out/.test(msg) && dt < 10000, 'msg=' + msg.slice(0, 60) + ' dt=' + dt);
+    }
+
+    // Test 37 - invalid RESTORE_PG_RESTORE_TIMEOUT_MS rejected
+    {
+      const saved = process.env.RESTORE_PG_RESTORE_TIMEOUT_MS;
+      process.env.RESTORE_PG_RESTORE_TIMEOUT_MS = 'not-a-number';
+      let threw = false;
+      try { loadRestoreConfig(); } catch { threw = true; }
+      if (saved === undefined) delete process.env.RESTORE_PG_RESTORE_TIMEOUT_MS;
+      else process.env.RESTORE_PG_RESTORE_TIMEOUT_MS = saved;
+      record('37. config: non-numeric RESTORE_PG_RESTORE_TIMEOUT_MS rejected',
+        threw, threw ? 'threw' : 'no throw');
+    }
+
+    // Test 38 - default 30 min when unset
+    {
+      const saved = process.env.RESTORE_PG_RESTORE_TIMEOUT_MS;
+      delete process.env.RESTORE_PG_RESTORE_TIMEOUT_MS;
+      // Set required env vars for loadRestoreConfig
+      const savedEnv = {
+        RESTORE_TARGET_ENV: process.env.RESTORE_TARGET_ENV,
+        RESTORE_TARGET_URL: process.env.RESTORE_TARGET_URL,
+        RESTORE_ARTIFACT_DIR: process.env.RESTORE_ARTIFACT_DIR,
+        BACKUP_ENCRYPTION_KEY: process.env.BACKUP_ENCRYPTION_KEY,
+      };
+      process.env.RESTORE_TARGET_ENV = 'disposable';
+      process.env.RESTORE_TARGET_URL = 'postgres://u:p@localhost:55555/test_restore_1';
+      process.env.RESTORE_ARTIFACT_DIR = '/tmp/v2h44-artifacts-test';
+      process.env.BACKUP_ENCRYPTION_KEY = crypto.randomBytes(32).toString('base64');
+      let value = -1;
+      try {
+        const cfg = loadRestoreConfig();
+        value = cfg.pgRestoreTimeoutMs;
+      } catch { /* fall through */ }
+      if (saved !== undefined) process.env.RESTORE_PG_RESTORE_TIMEOUT_MS = saved;
+      for (const [k, v] of Object.entries(savedEnv)) {
+        if (v === undefined) delete process.env[k]; else process.env[k] = v;
+      }
+      record('38. config: RESTORE_PG_RESTORE_TIMEOUT_MS default 30 min',
+        value === 30 * 60 * 1000, 'value=' + value);
+    }
+
+    // Test 39 - timeout message includes configured timeoutMs
+    {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'v2h441-'));
+      const script = writeScript(dir, 'fake-restore.sh', 'exec sleep 30');
+      const plain = path.join(dir, 'plain.dump');
+      fs.writeFileSync(plain, 'x');
+      let msg = '';
+      try {
+        await runPgRestore(
+          makeNativeCfg({ pgRestoreMode: 'native', pgRestorePath: script, pgRestoreTimeoutMs: 333 }),
+          plain,
+          'postgres://u:p@localhost:5432/test_db'
+        );
+      } catch (err) { msg = err instanceof Error ? err.message : String(err); }
+      fs.rmSync(dir, { recursive: true, force: true });
+      record('39. runPgRestore: timeout message includes configured ms',
+        msg.includes('333ms'), 'msg=' + msg.slice(0, 60));
     }
   }
 

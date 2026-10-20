@@ -68,7 +68,7 @@ const MAX_SAFE_TIMEOUT_MS = 2147483647;
 // Strict: digits only. Rejects "1e3", "0x10", " 42 ", "007abc", "1.5", etc.
 const POSITIVE_INT_RE = /^[0-9]+$/;
 
-function parseTimeoutMs(name: string, raw: string | null, fallback: number): number {
+export function parseTimeoutMs(name: string, raw: string | null, fallback: number): number {
   if (raw === null) return fallback;
   if (!POSITIVE_INT_RE.test(raw)) {
     throw new Error(name + " must be a positive integer (digits only); got: " + raw);
