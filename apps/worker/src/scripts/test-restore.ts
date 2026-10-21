@@ -16,7 +16,7 @@ import { writeManifest, readManifest } from '../backup/manifest';
 import { sha256Buffer } from '../backup/checksum';
 import { verifyArtifact } from '../backup/verify';
 import type { BackupManifest } from '../backup/types';
-import { pgRestoreInvocation, runPgRestore } from '../backup/restore-engine';
+import { pgRestoreInvocation, runPgRestore, runRestore } from '../backup/restore-engine';
 import type { RestoreConfig } from '../backup/restore-types';
 
 interface Result {
@@ -762,6 +762,100 @@ async function main(): Promise<void> {
       fs.rmSync(dir, { recursive: true, force: true });
       record('39. runPgRestore: timeout message includes configured ms',
         msg.includes('333ms'), 'msg=' + msg.slice(0, 60));
+    }
+  }
+
+  // ------- Test 40: runRestore orchestration, pg_restore timeout -------
+  //
+  // Exercises real runRestore: preflight verifyArtifact, decrypt,
+  // runPgRestore (times out, SIGKILL at ~6s), failureReport return,
+  // and plaintext cleanup in the pg_restore finally block.
+  // Uses test-only RestoreTargetOps to skip real DB calls.
+  {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'v2h44-pipeline-'));
+    const savedRestoreDirs = new Set(
+      fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('v2h44-restore-'))
+    );
+    try {
+      const id = 'pipeline-' + Date.now();
+      const plainBytes = Buffer.from('pipeline-plaintext-' + id);
+      const key = Buffer.alloc(32);
+      const enc = encryptBuffer(plainBytes, key);
+      const encryptedPath = path.join(dir, id + '.dump.enc');
+      const manifestPath = path.join(dir, id + '.manifest.json');
+      fs.writeFileSync(encryptedPath, enc.blob);
+      const manifest = freshManifest({ backup_id: id });
+      manifest.artifacts.dump_plain.sha256 = sha256Buffer(plainBytes);
+      manifest.artifacts.dump_plain.bytes = plainBytes.length;
+      manifest.artifacts.dump_encrypted.sha256 = sha256Buffer(enc.blob);
+      manifest.artifacts.dump_encrypted.bytes = enc.blob.length;
+      writeManifest(manifestPath, manifest);
+
+      const script = path.join(dir, 'fake-restore.sh');
+      fs.writeFileSync(
+        script,
+        "#!/bin/sh\ntrap '' TERM\nwhile :; do sleep 1; done\n"
+      );
+      fs.chmodSync(script, 0o755);
+
+      // Local config builder (makeNativeCfg is block-scoped to tests 30-39).
+      const makeCfg40 = (overrides: Partial<RestoreConfig>): RestoreConfig => ({
+        targetEnv: 'disposable',
+        targetUrl: 'postgres://u:p@localhost:5432/test_db',
+        artifactDir: '/tmp/v2h44-artifacts-test',
+        artifactId: null,
+        encryptionKey: Buffer.alloc(32),
+        pgRestoreMode: 'native',
+        pgRestorePath: 'pg_restore',
+        pgRestoreContainer: null,
+        pgRestoreContainerConn: null,
+        pgRestoreTimeoutMs: 30 * 60 * 1000,
+        allowNonempty: false,
+        extraProtectedHosts: [],
+        repoRoot: '/tmp/repo',
+        ...overrides,
+      });
+      const cfg = makeCfg40({
+        pgRestoreMode: 'native',
+        pgRestorePath: script,
+        pgRestoreTimeoutMs: 1000,
+        artifactDir: dir,
+        artifactId: id,
+      });
+
+      const report = await runRestore(cfg, {
+        migrationsDir: '/tmp/v2h44-unused-migrations',
+        testOnlyTargetOps: {
+          probe: async () => ({ nonempty: false, reason: 'stub: clean' }),
+          ensureVector: async () => {},
+          runValidations: async () => [],
+        },
+      });
+
+      const failed = report.restore_status === 'failed';
+      const reasonMatched = report.reason === 'pg_restore failed';
+      const pgRestoreStep = report.steps.find((s) => s.name === 'pg_restore');
+      const timeoutInStep =
+        pgRestoreStep?.ok === false &&
+        /timed out after 1000ms \(signal=SIGKILL\)/.test(pgRestoreStep.detail);
+
+      const afterDirs = new Set(
+        fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('v2h44-restore-'))
+      );
+      const noLeftoverPlaintext = [...afterDirs].every((d) =>
+        savedRestoreDirs.has(d)
+      );
+
+      record(
+        '40. runRestore: pg_restore timeout -> failed report + plaintext cleanup',
+        failed && reasonMatched && !!timeoutInStep && noLeftoverPlaintext,
+        'failed=' + failed +
+          ' reason=' + reasonMatched +
+          ' timeout=' + !!timeoutInStep +
+          ' cleaned=' + noLeftoverPlaintext
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   }
 

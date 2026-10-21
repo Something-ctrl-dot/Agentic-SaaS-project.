@@ -41,9 +41,22 @@ import type {
 } from './restore-types';
 import type { BackupManifest } from './types';
 
+/**
+ * TEST-ONLY: replacement hooks for target-DB-touching operations in runRestore.
+ * Production callers MUST leave this undefined in RunRestoreOptions.
+ * When undefined, defaultTargetOps() reproduces the exact original behavior.
+ */
+export interface RestoreTargetOps {
+  probe(): Promise<{ nonempty: boolean; reason: string }>;
+  ensureVector(): Promise<void>;
+  runValidations(): Promise<StepResult[]>;
+}
+
 export interface RunRestoreOptions {
   fixtureCounts?: FixtureCounts;
   migrationsDir: string;
+  /** TEST-ONLY: replace target-DB operations. See RestoreTargetOps. */
+  testOnlyTargetOps?: RestoreTargetOps;
 }
 
 const MAX_STDERR_BYTES = 8192;
@@ -226,6 +239,31 @@ function failureReport(
   };
 }
 
+function defaultTargetOps(
+  cfg: RestoreConfig,
+  opts: RunRestoreOptions,
+  manifest: BackupManifest
+): RestoreTargetOps {
+  return {
+    probe: async () => {
+      const pool = new Pool({ connectionString: cfg.targetUrl, max: 1 });
+      try {
+        return await probeTargetNonempty(pool);
+      } finally {
+        await pool.end();
+      }
+    },
+    ensureVector: () => ensureVectorExtension(cfg.targetUrl),
+    runValidations: () =>
+      runValidations({
+        targetUrl: cfg.targetUrl,
+        migrationsDir: opts.migrationsDir,
+        fixtureCounts: opts.fixtureCounts,
+        includeRoles: manifest.scope.include_roles,
+      }),
+  };
+}
+
 export async function runRestore(
   cfg: RestoreConfig,
   opts: RunRestoreOptions
@@ -287,37 +325,34 @@ export async function runRestore(
     );
   }
 
+  const targetOps = opts.testOnlyTargetOps ?? defaultTargetOps(cfg, opts, manifest);
+
   // probe target
   {
     const t0 = Date.now();
     try {
-      const pool = new Pool({ connectionString: cfg.targetUrl, max: 1 });
-      try {
-        const probe = await probeTargetNonempty(pool);
-        if (probe.nonempty && !cfg.allowNonempty) {
-          steps.push({
-            name: 'target.nonempty',
-            ok: false,
-            detail:
-              probe.reason + ' (set RESTORE_ALLOW_NONEMPTY=1 to override)',
-            duration_ms: Date.now() - t0,
-          });
-          return failureReport(
-            reportBase,
-            steps,
-            'target is non-empty',
-            manifest.backup_id
-          );
-        }
+      const probe = await targetOps.probe();
+      if (probe.nonempty && !cfg.allowNonempty) {
         steps.push({
           name: 'target.nonempty',
-          ok: true,
-          detail: probe.reason,
+          ok: false,
+          detail:
+            probe.reason + ' (set RESTORE_ALLOW_NONEMPTY=1 to override)',
           duration_ms: Date.now() - t0,
         });
-      } finally {
-        await pool.end();
+        return failureReport(
+          reportBase,
+          steps,
+          'target is non-empty',
+          manifest.backup_id
+        );
       }
+      steps.push({
+        name: 'target.nonempty',
+        ok: true,
+        detail: probe.reason,
+        duration_ms: Date.now() - t0,
+      });
     } catch (err) {
       steps.push({
         name: 'target.nonempty',
@@ -340,7 +375,7 @@ export async function runRestore(
   if (manifest.pgvector_required) {
     const t0 = Date.now();
     try {
-      await ensureVectorExtension(cfg.targetUrl);
+      await targetOps.ensureVector();
       steps.push({
         name: 'target.vector_extension',
         ok: true,
@@ -434,12 +469,7 @@ export async function runRestore(
   }
 
   // post-restore validations
-  const validationSteps = await runValidations({
-    targetUrl: cfg.targetUrl,
-    migrationsDir: opts.migrationsDir,
-    fixtureCounts: opts.fixtureCounts,
-    includeRoles: manifest.scope.include_roles,
-  });
+  const validationSteps = await targetOps.runValidations();
   steps.push(...validationSteps);
 
   const failures = collectFailureReasons(steps);
