@@ -17,7 +17,8 @@ import { sha256Buffer } from '../backup/checksum';
 import { verifyArtifact } from '../backup/verify';
 import type { BackupManifest } from '../backup/types';
 import { pgRestoreInvocation, runPgRestore, runRestore } from '../backup/restore-engine';
-import type { RestoreConfig } from '../backup/restore-types';
+import { runRestoreCli } from '../backup/restore-cli';
+import type { RestoreConfig, RestoreReport } from '../backup/restore-types';
 
 interface Result {
   name: string;
@@ -856,6 +857,125 @@ async function main(): Promise<void> {
       );
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // ------- Test 41-44: runRestoreCli exit-code propagation -------
+  //
+  // Exercises the extracted CLI runner (src/backup/restore-cli.ts) with an
+  // injected restoreFn. Production restore.ts passes the real runRestore;
+  // these tests pass fake reports to verify the exit-code mapping and the
+  // exception-propagation contract (main().catch exits 1 on throw).
+  {
+    const makeReport = (overrides: Partial<RestoreReport>): RestoreReport => ({
+      restore_status: 'failed',
+      backup_id: 'fake-id',
+      target_env: 'disposable',
+      target_host: 'localhost:55555',
+      target_db: 'test_restore_1',
+      started_at: new Date().toISOString(),
+      finished_at: new Date().toISOString(),
+      steps: [],
+      reason: null,
+      ...overrides,
+    });
+
+    const savedEnv: Record<string, string | undefined> = {};
+    const envKeys = [
+      'RESTORE_TARGET_ENV',
+      'RESTORE_TARGET_URL',
+      'RESTORE_ARTIFACT_DIR',
+      'BACKUP_ENCRYPTION_KEY',
+      'DATABASE_URL',
+      'RESTORE_ARTIFACT_ID',
+    ];
+    for (const k of envKeys) savedEnv[k] = process.env[k];
+    process.env.RESTORE_TARGET_ENV = 'disposable';
+    process.env.RESTORE_TARGET_URL =
+      'postgres://postgres:test@localhost:55555/test_restore_1';
+    process.env.RESTORE_ARTIFACT_DIR = '/tmp/v2h44-artifacts-test';
+    process.env.BACKUP_ENCRYPTION_KEY = crypto.randomBytes(32).toString('base64');
+    process.env.DATABASE_URL = '';
+    delete process.env.RESTORE_ARTIFACT_ID;
+
+    try {
+      // Test 41: ok report -> exit 0
+      {
+        const code = await runRestoreCli({
+          restoreFn: async () =>
+            makeReport({ restore_status: 'ok', reason: null }),
+          argv: ['node', 'restore'],
+        });
+        record(
+          '41. runRestoreCli: ok report -> exit 0',
+          code === 0,
+          'code=' + code
+        );
+      }
+
+      // Test 42: failed report -> exit 1
+      {
+        const code = await runRestoreCli({
+          restoreFn: async () =>
+            makeReport({ restore_status: 'failed', reason: 'preflight failed' }),
+          argv: ['node', 'restore'],
+        });
+        record(
+          '42. runRestoreCli: failed report -> exit 1',
+          code === 1,
+          'code=' + code
+        );
+      }
+
+      // Test 43: pg_restore timeout report -> exit 1
+      {
+        const code = await runRestoreCli({
+          restoreFn: async () =>
+            makeReport({
+              restore_status: 'failed',
+              reason: 'pg_restore failed',
+              steps: [
+                {
+                  name: 'pg_restore',
+                  ok: false,
+                  detail: 'pg_restore timed out after 1000ms (signal=SIGKILL)',
+                  duration_ms: 6000,
+                },
+              ],
+            }),
+          argv: ['node', 'restore'],
+        });
+        record(
+          '43. runRestoreCli: pg_restore timeout report -> exit 1',
+          code === 1,
+          'code=' + code
+        );
+      }
+
+      // Test 44: exception propagates (main().catch exits 1)
+      {
+        let threw = false;
+        try {
+          await runRestoreCli({
+            restoreFn: async () => {
+              throw new Error('boom');
+            },
+            argv: ['node', 'restore'],
+          });
+        } catch {
+          threw = true;
+        }
+        record(
+          '44. runRestoreCli: exception propagates (main().catch exits 1)',
+          threw,
+          'threw=' + threw
+        );
+      }
+    } finally {
+      for (const k of envKeys) {
+        if (savedEnv[k] === undefined) delete process.env[k];
+        else process.env[k] = savedEnv[k];
+      }
     }
   }
 
