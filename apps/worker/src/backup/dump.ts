@@ -10,6 +10,7 @@
 
 import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
+import { finished } from 'node:stream/promises';
 import * as path from 'node:path';
 import { log } from './log';
 import { spawnWithTimeout } from './spawn-with-timeout';
@@ -203,11 +204,13 @@ export async function runRolesDump(opts: RolesDumpOptions): Promise<void> {
     throw err;
   }
 
+  const outputFinished = finished(out);
+
   if (!out.writableEnded) {
-    await new Promise<void>((resolve, reject) => {
-      out.end((err?: Error | null) => (err ? reject(err) : resolve()));
-    });
+    out.end();
   }
+
+  await outputFinished;
 
   if (result.terminationUnconfirmed) {
     throw new Error(
