@@ -316,17 +316,11 @@ Docker. It is not a strict pre-vs-post differential for the exact
 pre-36.2 script (that script was already partially safe on the collision
 path); the discriminating proof is Test 2 in the test file.
 
-**Platform.** All recorded runs occurred on a single developer
-workstation (`rashidas-MacBook-Air`) with Docker Desktop providing the
-local daemon. The image `pgvector/pgvector:pg16` was already cached. No
-CI runner, no Ubuntu machine, and no cloud environment was involved.
+**Platform.** The drill has succeeded on the local macOS development host with Docker Desktop (Phases 36.1–36.2; see the local evidence above) and on GitHub Actions using the hosted `ubuntu-24.04` runner. Manual workflow `Linux recovery drill` run #1, at commit `48ae582b204aab359b9fa7bd9069e9638d3dedc5` on 2026-10-24, completed with status **Success** in 54 seconds. The workflow pulls `pgvector/pgvector:pg16`, runs the collision-race test, and then runs the real backup-and-restore drill. This establishes successful execution of the workflow on a Linux CI runner, not production recovery readiness.
 
 **What has not been validated.**
 
-- **Ubuntu CI.** The drill has not been run on a clean Ubuntu runner.
-  The macOS/Linux differences most likely to matter are `lsof`
-  availability, `bash` version, and Docker daemon reachability, none of
-  which the drill tests for beyond the two explicit checks in §2.
+- **Archived per-run cleanup evidence.** The Linux workflow completed successfully, but this repository does not store a separate exported transcript of the run's final cleanup lines or container IDs. Consult `Linux recovery drill` run #1 in GitHub Actions for per-run details; do not infer specific removed container IDs from the green job status alone.
 - **Production-shaped infrastructure.** No managed PostgreSQL, no PITR
   archive, no cross-region replication, no scheduled backup, no
   failover mechanism. The drill is a functional test of the CLIs, not a
